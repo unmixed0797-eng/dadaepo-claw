@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#090814">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23FF2E93'/%3E%3Ccircle cx='32' cy='32' r='12' fill='%2300F0FF'/%3E%3C/svg%3E">
+<title>게임 소개 · 조작법 · 캐릭터 — 다대포 인형가게</title>
+<meta name="description" content="다대포 인형가게 3D 인형뽑기 게임 소개 — 조작 방법, 오리지널 캐릭터 포비·뭉치·도리·노크, 내 사진 IndexedDB 로컬 저장 원리, 확률과 원한 시스템, 버전 변경 이력.">
+<link rel="stylesheet" href="./legal.css">
+</head>
+<body>
+<header class="lg-header">
+  <a class="lg-back" href="./index.html">← 게임으로 돌아가기</a>
+  <span class="lg-brand">🕹 다대포 인형가게</span>
+</header>
+
+<main class="lg-main">
+  <h1>🎮 다대포 인형가게 — 게임 소개</h1>
+  <p class="lg-meta">v4.1 (2026-12-26) · 운영 NEWFUN 스튜디오</p>
+
+  <p class="lg-lead">부산 다대포 바다를 무대로 만든 무료 3D 인형뽑기 웹게임입니다. 설치 없이 브라우저에서 바로 실행되고, Three.js와 cannon-es 물리 엔진의 미니 캐비닛에서 거대한 3발 집게로 오리지널 봉제인형 4종을 뽑아 모읍니다. 집게는 진자처럼 흔들리고 인형은 실제 무게로 굴러다닙니다.</p>
+
+  <h2>🕹 조작 방법</h2>
+  <ul>
+    <li><b>모바일</b>: 좌측 조이스틱으로 집게 이동, 우측 「뽑기」로 하강. 상단 칩(1인칭·탑다운·추적줌)으로 카메라 전환, 유리창 드래그로 시점 회전.</li>
+    <li><b>PC</b>: WASD·방향키 이동, Space 뽑기, 1/2/3 카메라, M 음소거.</li>
+    <li>인형을 잡은 순간부터 0.40초 안에 「뽑기」를 한 번 더 누르면 실패를 되잡는 <b>더블 캐치</b>.</li>
+  </ul>
+
+  <h2>🧸 오리지널 캐릭터 4종</h2>
+  <div class="lg-grid">
+    <div class="lg-doll"><b>포비</b><span class="lg-rank">일반</span><p>빨간 선장모자와 금빛 닻 와펜, 스카프가 트레이드마크인 갈매기 선장.</p></div>
+    <div class="lg-doll"><b>뭉치</b><span class="lg-rank">일반</span><p>노릇한 어묵 세 조각을 꼬치에 차곡차곡 꿴 부산 바다 간식.</p></div>
+    <div class="lg-doll"><b>도리</b><span class="lg-rank rare">레어</span><p>해바라기·호박씨가 콕콕 박힌 납작한 씨앗호떡.</p></div>
+    <div class="lg-doll"><b>노크</b><span class="lg-rank super">슈퍼레어</span><p>은사 별자리 갓과 청록·보라 촉수가 빛나는 심해 해파리.</p></div>
+  </div>
+
+  <h2>📷 내 사진 인형 — 기기 안에서만 저장</h2>
+  <p>「📷 내 인형」에서 인형 얼굴을 내 사진으로 바꿀 수 있습니다. 사진은 서버로 전송되지 않고, 3:4(384×512) JPEG로 다듬어져 이 기기 브라우저의 <b>IndexedDB</b>에만 저장됩니다. 새로고침해도 유지되고, 「🗑️ 내 사진 모두 삭제」나 브라우저 데이터 삭제로 언제든 지울 수 있습니다.</p>
+
+  <h2>🎯 확률과 원한 시스템</h2>
+  <p>조준이 정확할수록 성공 확률이 높습니다. 정조준 80%, 살짝 어긋남 50%, 크게 어긋남 20%, 간신히 걸림 4%이며, 3연속 실패하면 「황금 집게 타임」으로 다음 시도가 100% 성공합니다. 인형 종류는 포비 34%, 뭉치 30%, 도리 22%, 노크 14%로 따로 추첨됩니다.</p>
+
+  <h2>🗂 버전 변경 이력</h2>
+  <ul class="lg-versions">
+    <li><b>v4.1</b> 소개·개인정보·약관·문의 페이지, 사진 삭제 안전장치</li>
+    <li><b>v4.0</b> 내 사진 인형·IndexedDB 저장·삼성/아이폰 호환</li>
+    <li><b>v3.0</b> 거대 3발 집게 2배·절반 높이 미니 캐비닛</li>
+    <li><b>v2.0</b> 실사 봉제인형·컬렉션 도감·포토카드·햅틱</li>
+    <li><b>v1.0</b> 3D 인형뽑기 프로토타입·원한 풀이 밸런스</li>
+  </ul>
+
+  <div class="lg-note">💡 3D 라이브러리와 웹폰트를 불러오기 위해 인터넷 연결이 필요하며, 카카오톡·인스타그램 인앱 브라우저에서는 기본 브라우저로 여는 것을 권합니다.</div>
+</main>
+
+<footer class="lg-footer">
+  <nav class="lg-nav" aria-label="사이트 안내 페이지">
+    <a href="./index.html">🎮 게임 홈</a>
+    <a href="./about.html" aria-current="page">게임 소개</a>
+    <a href="./privacy.html">개인정보처리방침</a>
+    <a href="./terms.html">이용약관</a>
+    <a href="./contact.html">운영자·문의</a>
+  </nav>
+  <p>© 2026 NEWFUN 스튜디오 · 다대포 인형가게 v4.1 · unmixed0797@gmail.com</p>
+</footer>
+</body>
+</html>

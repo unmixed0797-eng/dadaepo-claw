@@ -1,0 +1,6 @@
+# 다대포 인형가게 (T-010) — robots.txt
+# 모든 검색엔진 크롤러에게 게임과 안내 페이지를 열어 둡니다.
+User-agent: *
+Allow: /
+
+# ads.txt: Google AdSense 승인 후 사이트 루트에 게시할 예정입니다 (현재 광고 없음 · 미삽입).

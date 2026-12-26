@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#090814">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23FF2E93'/%3E%3Ccircle cx='32' cy='32' r='12' fill='%2300F0FF'/%3E%3C/svg%3E">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>다대포 인형가게 — 진짜 3D 인형뽑기</title>
+<meta name="description" content="다대포 인형가게 — 부산 다대포를 무대로 한 무료 3D 인형뽑기 웹게임. 오리지널 봉제인형 포비·뭉치·도리·노크를 뽑고, 내 사진으로 나만의 인형을 만들어 1080×1920 포토카드로 저장해 보세요. 설치 없이 브라우저에서 바로 플레이.">
+<meta property="og:title" content="다대포 인형가게 — 진짜 3D 인형뽑기">
+<meta property="og:description" content="부산 다대포를 무대로 한 무료 3D 인형뽑기 웹게임. 오리지널 봉제인형 4종과 내 사진 인형, 원한 풀이 밸런스.">
+<meta property="og:type" content="website">
+<meta name="robots" content="index, follow">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@500;700;900&display=swap">
+<link rel="stylesheet" href="./styles.css">
+<!-- three@0.170.0 + cannon-es@0.20.0 (CDN importmap · 클로드 코어와 동일 버전) -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="gl" aria-label="3D 인형뽑기 캐비닛"></canvas>
+
+<div id="ui">
+  <!-- v4: 카카오톡/인스타 인앱 브라우저 안내 배너 (1줄 · 닫기 가능) -->
+  <div id="inappBanner" class="inapp-banner hidden" role="alert">
+    <span class="inapp-text">📱 사진 저장·보관이 안 되면 우측 하단 ⋯ → 기본 브라우저(Safari/Chrome)로 열어 주세요</span>
+    <button id="btnInappClose" class="inapp-close" type="button" aria-label="안내 닫기">✕</button>
+  </div>
+
+  <!-- 상단 HUD -->
+  <header id="hud">
+    <div class="hud-row row-1">
+      <div class="brand"><span class="brand-dot"></span>다대포 인형가게</div>
+      <div class="hud-actions">
+        <button id="btnCoins" class="pill-btn coin" title="무료 코인 무제한 리필">
+          <span class="coin-ico">🪙</span><b id="coinCount">10</b><span class="plus">무료+</span>
+        </button>
+        <button id="btnSound" class="icon-btn" title="효과음 켜기/끄기" aria-label="효과음 토글">🔊</button>
+        <button id="btnHaptic" class="icon-btn haptic" title="햅틱 진동" aria-label="햅틱 진동 안내">📳</button>
+        <button id="btnBook" class="icon-btn" title="내 인형 컬렉션" aria-label="컬렉션 열기">📖</button>
+      </div>
+    </div>
+    <div class="hud-row row-2">
+      <div class="cam-chips" role="tablist" aria-label="카메라 모드">
+        <button class="chip active" data-cam="first" role="tab">👁 1인칭</button>
+        <button class="chip" data-cam="top" role="tab">🎯 탑다운</button>
+        <button class="chip" data-cam="follow" role="tab">🔍 추적줌</button>
+      </div>
+      <div class="pity" id="pity" title="3연속 실패 → 원한 게이지 100% → 다음 시도 100% 성공">
+        <span class="pity-label">원한</span>
+        <span class="pity-segs"><i></i><i></i><i></i></span>
+        <span class="pity-count" id="pityCount">0/3</span>
+      </div>
+    </div>
+    <div class="hud-row row-3">
+      <span id="statLine">시도 0 · 성공 0 (0%) · 연승 0</span>
+      <span id="aimHint" class="aim-hint idle">인형 위로 조준하세요</span>
+    </div>
+  </header>
+
+  <!-- 토스트 -->
+  <div id="toast" class="toast"></div>
+
+  <!-- v4: 눈에 띄는 컬렉션 N/4 버튼 (획득 배지 포함) -->
+  <button id="btnCollection" class="collection-fab" type="button" aria-label="내 인형 컬렉션 열기">
+    <span class="cf-ico">🃏</span>
+    <span class="cf-label">컬렉션</span>
+    <b id="colCount">0/4</b>
+    <span id="colBadge" class="col-badge hidden">0</span>
+  </button>
+
+  <!-- v4: 내 사진으로 인형 만들기 플로팅 버튼 -->
+  <button id="btnCustom" class="collection-fab custom-fab" type="button" aria-label="내 사진으로 인형 만들기">
+    <span class="cf-ico">📷</span>
+    <span class="cf-label">내 인형</span>
+  </button>
+
+  <!-- v4.1: ℹ️ 안내 플로팅 버튼 (좌측 상단 · 게임 소개·조작법·약관·방침 링크) -->
+  <button id="btnInfo" class="collection-fab info-fab" type="button" aria-label="게임 안내 및 약관·방침 페이지 열기">
+    <span class="cf-ico">ℹ️</span>
+    <span class="cf-label">안내</span>
+  </button>
+
+  <!-- 획득 결과 모달 (v2: 실사 사진 미리보기 + 컬렉션에 보관됨 · 크게 보기) -->
+  <div id="banner" class="banner" aria-live="polite">
+    <div class="banner-photo" id="bannerPhoto"><img id="bannerImg" alt="" draggable="false"></div>
+    <div class="banner-body">
+      <div class="banner-emoji"></div>
+      <div class="banner-title"></div>
+      <div class="banner-sub"></div>
+      <div class="banner-collect" id="bannerCollect"></div>
+      <button id="btnBannerView" class="banner-view-btn" type="button">🗂 컬렉션에 보관됨 · 크게 보기</button>
+    </div>
+  </div>
+  <div id="flash"></div>
+
+  <!-- 하단 조작부 -->
+  <div id="controls">
+    <div id="joyZone" aria-label="X·Z 2축 조이스틱">
+      <div id="joyBase">
+        <span class="joy-axis joy-axis-x">X</span>
+        <span class="joy-axis joy-axis-z">Z</span>
+        <div id="joyKnob"></div>
+      </div>
+      <div class="ctrl-label">이동 X·Z</div>
+    </div>
+    <!-- v4.1: 사이트 푸터 링크 (게임 화면 100dvh 는 그대로 · 조작부 사이 중앙에 작게) -->
+    <footer id="siteFooter" aria-label="사이트 안내 페이지">
+      <a href="./about.html">소개</a>
+      <a href="./privacy.html">개인정보</a>
+      <a href="./terms.html">이용약관</a>
+      <a href="./contact.html">문의</a>
+    </footer>
+    <div id="dropWrap">
+      <div id="timingRing"></div>
+      <button id="btnDrop" aria-label="뽑기 하강 버튼">
+        <span class="drop-main" id="dropMain">뽑기</span>
+        <span class="drop-sub" id="dropSub">하강</span>
+      </button>
+      <div class="ctrl-label right">뽑기 / 더블캐치</div>
+    </div>
+  </div>
+
+  <div id="hintBar">
+    <span class="hint-m">조이스틱으로 조준 → 뽑기!</span>
+    <span class="hint-d">WASD/방향키 이동 · Space 뽑기 · 1/2/3 카메라 · 유리창 드래그 시점 회전</span>
+  </div>
+
+  <!-- 컬렉션 모달 (v2: 실사 사진 그리드 + N/4 + 진행바) -->
+  <div id="bookModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="내 인형 컬렉션">
+    <div class="book-sheet collection-sheet">
+      <div class="book-head">
+        <div class="book-title">🃏 내 인형 컬렉션 <span class="book-count" id="bookTotal">0 / 4</span></div>
+        <div class="book-head-right">
+          <button id="btnCustomInBook" class="ghost-btn book-custom-btn" type="button" aria-label="내 사진으로 인형 만들기" title="내 사진으로 인형 만들기">📷 내 인형</button>
+          <button id="btnBookClose" class="icon-btn" aria-label="컬렉션 닫기">✕</button>
+        </div>
+      </div>
+      <div class="book-stats" id="bookStats"></div>
+      <div class="book-progress"><div class="book-progress-bar" id="bookProgress"></div></div>
+      <div class="book-grid" id="bookGrid"></div>
+      <div class="book-foot">
+        <span class="book-note">🎯 정조준 80% · 🙂 살짝 어긋남 50% · 😬 크게 어긋남 20% · 3연속 실패 시 다음 시도 100% 보장<br><span id="hapticNote">📳 햅틱</span></span>
+        <button id="btnReset" class="ghost-btn">기록 초기화</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- [광고 정책 · v4.1] 인형 상세 사진 화면(#detailModal)에는 향후에도 광고 슬롯을 두지 않는다. -->
+  <!-- 인형 상세 뷰어 (v2: 실사 사진 + 드래그 틸트/빛 반사 + 포토카드 PNG 저장) -->
+  <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="인형 상세 보기">
+    <div class="detail-sheet" id="detailSheet">
+      <button id="btnDetailClose" class="icon-btn detail-close" aria-label="상세 닫기">✕</button>
+      <div class="detail-stage" id="detailStage">
+        <div class="detail-card" id="detailCard">
+          <img id="detailImg" class="detail-img" alt="" draggable="false">
+          <div class="detail-glare" id="detailGlare"></div>
+          <div class="detail-rank" id="detailRank">일반</div>
+          <div class="detail-cardname" id="detailCardName"></div>
+        </div>
+      </div>
+      <div class="detail-hint">👆 카드를 좌우·위아래로 드래그하면 기울여서 빛 반사를 볼 수 있어요</div>
+      <div class="detail-head">
+        <span class="detail-badge" id="detailBadge"></span>
+        <h3 class="detail-name" id="detailName"></h3>
+        <span class="detail-rank-chip" id="detailRankChip"></span>
+      </div>
+      <p class="detail-desc" id="detailDesc"></p>
+      <div class="detail-meta">
+        <div class="dm"><b id="detailCount">×0</b><span>획득 횟수</span></div>
+        <div class="dm"><b id="detailFirst">—</b><span>처음 뽑은 시각</span></div>
+        <div class="dm"><b id="detailRankVal">일반</b><span>등급</span></div>
+      </div>
+      <div class="detail-actions">
+        <button id="btnPhotoCard" class="primary-btn" type="button">📸 포토카드 PNG 저장</button>
+        <button id="btnDetailClose2" class="ghost-btn" type="button">닫기</button>
+      </div>
+      <div class="detail-toast" id="detailToast"></div>
+    </div>
+  </div>
+
+  <!-- v4: 내 사진으로 인형 만들기 모달 -->
+  <div id="customModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="내 사진으로 인형 만들기">
+    <div class="book-sheet custom-sheet">
+      <div class="book-head">
+        <div class="book-title">📷 내 사진으로 인형 만들기</div>
+        <button id="btnCustomClose" class="icon-btn" aria-label="내 인형 닫기">✕</button>
+      </div>
+      <div class="custom-privacy">🔒 사진은 서버로 전송되지 않고 이 기기 브라우저에만 저장돼요</div>
+      <div class="custom-grid" id="customGrid"></div>
+      <!-- v4.1: 사진 업로드 칸 바로 아래 주의 1줄 -->
+      <div class="custom-caution" id="customCaution">⚠️ 타인의 얼굴·유명 캐릭터 사진은 본인 기기에서만 즐기고 외부로 공유하지 마세요.</div>
+      <div class="custom-foot">
+        <button id="btnCustomRestoreAll" class="ghost-btn custom-delete-all" type="button">🗑️ 내 사진 모두 삭제</button>
+        <button id="btnCustomDone" class="primary-btn custom-done" type="button">완료</button>
+      </div>
+      <div class="custom-toast" id="customToast"></div>
+    </div>
+  </div>
+  <!-- [광고 정책 · v4.1] 사진 업로드 모달(#customModal)과 컬렉션 상세 사진 화면(#detailModal)에는
+       향후 광고(애드센스·보상형 포함)를 붙일 때도 광고 슬롯을 절대 두지 않는다. 사진이 보이는 화면에 광고를 배치하지 않는다. -->
+
+  <!-- v4: 포토카드 저장 폴백 — 길게 눌러 사진에 저장 (iOS Safari) -->
+  <div id="saveModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="포토카드 저장">
+    <div class="book-sheet save-sheet">
+      <div class="book-head">
+        <div class="book-title">📸 포토카드 저장</div>
+        <button id="btnSaveClose" class="icon-btn" aria-label="저장 안내 닫기">✕</button>
+      </div>
+      <div class="save-hint" id="saveHint"></div>
+      <div class="save-preview"><img id="saveImg" alt="포토카드 미리보기" draggable="false"></div>
+      <div class="save-actions">
+        <button id="btnSaveDownload" class="ghost-btn" type="button">⬇ 다시 다운로드</button>
+        <button id="btnSaveClose2" class="primary-btn" type="button">닫기</button>
+      </div>
+    </div>
+  </div>
+  <!-- v4.1: ℹ️ 게임 안내 모달 — 게임 소개·조작·캐릭터·사진 저장 원리·확률·버전 이력 + 법적/신뢰 페이지 링크 -->
+  <div id="infoModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="다대포 인형가게 게임 안내">
+    <div class="book-sheet info-sheet">
+      <div class="book-head">
+        <div class="book-title">ℹ️ 다대포 인형가게 안내</div>
+        <button id="btnInfoClose" class="icon-btn" aria-label="안내 닫기">✕</button>
+      </div>
+      <nav class="info-links" aria-label="안내 페이지 바로가기">
+        <a href="./about.html">📖 게임 소개</a>
+        <a href="./privacy.html">🔒 개인정보처리방침</a>
+        <a href="./terms.html">📜 이용약관</a>
+        <a href="./contact.html">✉️ 운영자·문의</a>
+      </nav>
+      <div class="info-body" id="infoBody">
+        <section class="info-sec">
+          <h3>🎮 게임 소개</h3>
+          <p>다대포 인형가게는 부산 다대포 바다를 무대로 만든 <b>무료 3D 인형뽑기 웹게임</b>입니다. 설치 없이 브라우저에서 바로 실행되고, Three.js(WebGL)와 cannon-es 물리 엔진의 미니 캐비닛에서 거대한 3발 집게로 오리지널 봉제인형 4종을 뽑아 모읍니다. 집게는 진자처럼 흔들리고 인형은 실제 무게로 굴러다닙니다.</p>
+        </section>
+        <section class="info-sec">
+          <h3>🕹 조작 방법</h3>
+          <ul>
+            <li><b>모바일</b>: 좌측 조이스틱으로 집게 이동, 우측 「뽑기」로 하강 · 상단 칩(1인칭·탑다운·추적줌)으로 카메라 전환 · 유리창 드래그로 시점 회전</li>
+            <li><b>PC</b>: WASD·방향키 이동, Space 뽑기, 1/2/3 카메라, M 음소거</li>
+            <li>인형을 잡은 뒤 0.40초 안에 「뽑기」를 한 번 더 누르면 실패를 되잡는 <b>더블 캐치</b></li>
+          </ul>
+        </section>
+        <section class="info-sec">
+          <h3>🧸 오리지널 캐릭터 4종</h3>
+          <ul>
+            <li><b>포비</b>(일반) — 빨간 선장모자와 금빛 닻 와펜, 스카프의 갈매기 선장</li>
+            <li><b>뭉치</b>(일반) — 노릇한 어묵 세 조각을 꼬치에 꿴 부산 바다 간식</li>
+            <li><b>도리</b>(레어) — 해바라기·호박씨가 콕콕 박힌 납작한 씨앗호떡</li>
+            <li><b>노크</b>(슈퍼레어) — 은사 별자리 갓과 청록·보라 촉수가 빛나는 심해 해파리</li>
+          </ul>
+        </section>
+        <section class="info-sec">
+          <h3>📷 내 사진 인형 — 기기 안에서만 저장</h3>
+          <p>사진은 어떤 서버로도 전송되지 않습니다. 고른 사진은 기기 안에서 3:4(384×512) JPEG로 다듬어져 이 기기 브라우저의 <b>IndexedDB</b>에만 저장되고, 새로고침해도 유지됩니다. 「📷 내 인형」 모달의 <b>🗑️ 내 사진 모두 삭제</b> 버튼이나 브라우저 데이터 삭제로 언제든 지울 수 있습니다.</p>
+        </section>
+        <section class="info-sec">
+          <h3>🎯 확률 · 원한 시스템</h3>
+          <p>성공 확률은 조준 거리로 정해집니다 — 정조준 80% · 살짝 어긋남 50% · 크게 어긋남 20% · 간신히 걸림 4%. 3연속 실패하면 <b>황금 집게 타임</b>으로 다음 시도가 100% 성공합니다. 인형 종류는 포비 34% · 뭉치 30% · 도리 22% · 노크 14%로 따로 추첨됩니다.</p>
+        </section>
+        <section class="info-sec">
+          <h3>🗂 버전 변경 이력</h3>
+          <ul>
+            <li><b>v4.1</b> — 게임 소개·개인정보처리방침·이용약관·문의 페이지, 사진 삭제 안전장치</li>
+            <li><b>v4.0</b> — 내 사진 인형·IndexedDB 저장·삼성/아이폰 호환</li>
+            <li><b>v3.0</b> — 거대 3발 집게 2배·절반 높이 미니 캐비닛</li>
+            <li><b>v2.0</b> — 실사 봉제인형·컬렉션 도감·포토카드·햅틱</li>
+            <li><b>v1.0</b> — 3D 인형뽑기 프로토타입·원한 풀이 밸런스</li>
+          </ul>
+        </section>
+        <p class="info-foot">NEWFUN 스튜디오 · unmixed0797@gmail.com · v4.1 (2026-12-26)</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<noscript><div class="noscript">이 3D 인형뽑기는 JavaScript(WebGL)가 필요합니다.</div></noscript>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
