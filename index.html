@@ -65,6 +65,8 @@
     </div>
     <div class="hud-row row-3">
       <span id="statLine">시도 0 · 성공 0 (0%) · 연승 0</span>
+      <!-- v4.3: 🪞 셀카(전면 카메라) 거울 ON/OFF — 탭 제스처로 권한 요청 (거부·미지원 시 조용히 폴백) -->
+      <button id="btnSelfie" class="selfie-chip" type="button" aria-pressed="false" aria-label="셀카 거울 켜기" title="셀카 거울 켜기 — 화면은 기기 안에서만 표시되고 서버로 전송되지 않아요">🪞 셀카 OFF</button>
       <span id="aimHint" class="aim-hint idle">인형 위로 조준하세요</span>
     </div>
   </header>
@@ -80,11 +82,15 @@
     <span id="colBadge" class="col-badge hidden">0</span>
   </button>
 
-  <!-- v4: 내 사진으로 인형 만들기 플로팅 버튼 -->
-  <button id="btnCustom" class="collection-fab custom-fab" type="button" aria-label="내 사진으로 인형 만들기">
+  <!-- v4: 내 사진으로 인형 만들기 플로팅 버튼 (v4.3: 더 크고 눈에 띄게) -->
+  <button id="btnCustom" class="collection-fab custom-fab" type="button" aria-label="내 사진으로 인형 만들기 — 앨범에서 사진 선택">
     <span class="cf-ico">📷</span>
-    <span class="cf-label">내 인형</span>
+    <span class="cf-label">내 사진 인형</span>
+    <span class="cf-new">사진 고르기</span>
   </button>
+
+  <!-- v4.3: 셀카 거울용 숨은 <video> (화면에는 VideoTexture 로만 표시 · 서버 전송 없음) -->
+  <video id="selfieVideo" class="selfie-video" playsinline muted autoplay aria-hidden="true"></video>
 
   <!-- v4.1: ℹ️ 안내 플로팅 버튼 (좌측 상단 · 게임 소개·조작법·약관·방침 링크) -->
   <button id="btnInfo" class="collection-fab info-fab" type="button" aria-label="게임 안내 및 약관·방침 페이지 열기">
@@ -143,7 +149,7 @@
       <div class="book-head">
         <div class="book-title">🃏 내 인형 컬렉션 <span class="book-count" id="bookTotal">0 / 4</span></div>
         <div class="book-head-right">
-          <button id="btnCustomInBook" class="ghost-btn book-custom-btn" type="button" aria-label="내 사진으로 인형 만들기" title="내 사진으로 인형 만들기">📷 내 인형</button>
+          <button id="btnCustomInBook" class="ghost-btn book-custom-btn" type="button" aria-label="내 사진으로 인형 만들기" title="내 사진으로 인형 만들기">📷 내 사진 인형</button>
           <button id="btnBookClose" class="icon-btn" aria-label="컬렉션 닫기">✕</button>
         </div>
       </div>
@@ -197,7 +203,8 @@
         <div class="book-title">📷 내 사진으로 인형 만들기</div>
         <button id="btnCustomClose" class="icon-btn" aria-label="내 인형 닫기">✕</button>
       </div>
-      <div class="custom-privacy">🔒 사진은 서버로 전송되지 않고 이 기기 브라우저에만 저장돼요</div>
+      <div class="custom-privacy">🔒 사진은 서버로 전송되지 않고 이 기기 브라우저에만 저장돼요 · 셀카 화면도 기기 안 배경 거울로만 표시돼요</div>
+      <div class="custom-album-guide" id="customAlbumGuide">📷 앨범에서 사진 선택하기 — 인형 카드의 <b>「📷 앨범에서 사진 선택」</b> 버튼을 누르면 갤러리·사진첩이 열려요</div>
       <div class="custom-grid" id="customGrid"></div>
       <!-- v4.1: 사진 업로드 칸 바로 아래 주의 1줄 -->
       <div class="custom-caution" id="customCaution">⚠️ 타인의 얼굴·유명 캐릭터 사진은 본인 기기에서만 즐기고 외부로 공유하지 마세요.</div>
@@ -263,7 +270,11 @@
         </section>
         <section class="info-sec">
           <h3>📷 내 사진 인형 — 기기 안에서만 저장</h3>
-          <p>사진은 어떤 서버로도 전송되지 않습니다. 고른 사진은 기기 안에서 3:4(384×512) JPEG로 다듬어져 이 기기 브라우저의 <b>IndexedDB</b>에만 저장되고, 새로고침해도 유지됩니다. 얼굴은 부드러운 원형 페더와 봉제 천 질감·자동 색조화로 인형에 자연스럽게 어우러지며, <b>확대·위·아래 위치</b> 슬라이더로 얼굴을 정중앙에 맞출 수 있습니다. 「📷 내 인형」 모달의 <b>🗑️ 내 사진 모두 삭제</b> 버튼이나 브라우저 데이터 삭제로 언제든 지울 수 있습니다.</p>
+          <p>사진은 어떤 서버로도 전송되지 않습니다. 고른 사진은 기기 안에서 3:4(384×512) JPEG로 다듬어져 이 기기 브라우저의 <b>IndexedDB</b>에만 저장되고, 새로고침해도 유지됩니다. 얼굴은 부드러운 원형 페더와 봉제 천 질감·자동 색조화로 인형에 자연스럽게 어우러지며, <b>확대·위·아래 위치</b> 슬라이더로 얼굴을 정중앙에 맞출 수 있습니다. 사진은 인형 카드의 <b>「📷 앨범에서 사진 선택」</b> 버튼을 눌러 갤러리·사진첩에서 고릅니다. 「📷 내 인형」 모달의 <b>🗑️ 내 사진 모두 삭제</b> 버튼이나 브라우저 데이터 삭제로 언제든 지울 수 있습니다.</p>
+        </section>
+        <section class="info-sec">
+          <h3>🪞 셀카 거울 — 기기 안에서만 표시</h3>
+          <p>상단 <b>「🪞 셀카」</b> 버튼을 누르면 전면 카메라 화면이 캐비닛 뒷면에 선명하게, 앞 유리에는 옅은 반사로 비칩니다. <b>셀카 화면은 서버로 전송되지 않고 기기 내 배경 거울로만 표시됩니다.</b> 영상은 저장되지 않으며, 버튼을 다시 누르거나 페이지를 닫으면 즉시 꺼집니다. 카메라 권한을 거부하거나 지원하지 않는 브라우저에서는 안내 1줄과 함께 기존 네온 배경으로 그대로 게임이 이어집니다.</p>
         </section>
         <section class="info-sec">
           <h3>🎯 확률 · 원한 시스템</h3>
@@ -272,6 +283,7 @@
         <section class="info-sec">
           <h3>🗂 버전 변경 이력</h3>
           <ul>
+            <li><b>v4.3</b> — 뚫린 배출구 통로, 좌우 투명 옥벽, 🪞 셀카 거울(기기 내 표시), 집게 높이 2배, 앨범에서 사진 선택 버튼</li>
             <li><b>v4.2</b> — 집게 물리·파지 손맛(반동·무게·흔들림), 내 사진 봉제 얼굴(페더·천질감·틴트·확대/위치 조정)</li>
             <li><b>v4.1</b> — 게임 소개·개인정보처리방침·이용약관·문의 페이지, 사진 삭제 안전장치</li>
             <li><b>v4.0</b> — 내 사진 인형·IndexedDB 저장·삼성/아이폰 호환</li>
@@ -280,7 +292,7 @@
             <li><b>v1.0</b> — 3D 인형뽑기 프로토타입·원한 풀이 밸런스</li>
           </ul>
         </section>
-        <p class="info-foot">NEWFUN 스튜디오 · unmixed0797@gmail.com · v4.2 (2026-12-27)</p>
+        <p class="info-foot">NEWFUN 스튜디오 · unmixed0797@gmail.com · v4.3 (2026-12-27)</p>
       </div>
     </div>
   </div>

@@ -7,7 +7,7 @@
 
 export const CONFIG = {
   appName: '다대포 인형가게',
-  version: '4.2.0',   // v4.2: 집게 물리·파지 손맛(반동·무게·흔들림) + 내 사진 봉제 얼굴(페더·천질감·틴트·확대/위치 조정)
+  version: '4.3.0',   // v4.3: 뚫린 배출구 통로·투명 옆벽·셀카 거울·집게 높이 2배·사진 선택 버튼
   storageKey: 't010_dadepo_claw_v1',
 
   // ── v4: 내 사진으로 인형 만들기 (100% 브라우저 로컬 · 서버 전송 0) ─────────
@@ -32,17 +32,19 @@ export const CONFIG = {
   // ── 캐비닛 치수 (내부 바닥 중앙 = 원점, 정면 유리 = +Z) ──────────────
   // v2: halfW 1.6 · halfD 1.4 · height 3.2 · railY 2.98 · pivotY 2.84
   cabinet: {
+    // v4.3: 집게와 인형 사이 높이 2배 (hoverY 1.04 → 1.53, Δ+0.49) — 천장·레일·케이블 고정점을 같은 Δ만큼 올림
     halfW: 1.12,     // 내부 X 반폭  (1.6 → 1.12 : −30%)
     halfD: 0.98,     // 내부 Z 반깊이 (1.4 → 0.98 : −30%)
-    height: 1.76,    // 내부 높이    (3.2 → 1.76 : 55% · 절반 수준)
-    railY: 1.64,     // 상단 레일 높이 (2.98 → 1.64)
-    pivotY: 1.50,    // 케이블 상단 고정점 높이 (2.84 → 1.50)
+    height: 2.25,    // 내부 높이    (v4.2 1.76 → v4.3 2.25 · +0.49)
+    railY: 2.13,     // 상단 레일 높이 (v4.2 1.64 → v4.3 2.13 · hoverY + 0.60 유지)
+    pivotY: 1.99,    // 케이블 상단 고정점 높이 (v4.2 1.50 → v4.3 1.99 · hoverY + 0.46 유지 → 대기 케이블 길이 0.46 그대로)
   },
 
   // ── 출구 슈트(구멍) : 앞쪽 왼편 ──────────────────────────────────
   // v2: { x:-0.98, z:0.93, halfX:0.32, halfZ:0.31 } → 좁아진 캐비닛 안에 맞춰 이동.
   //  크기(halfX/halfZ)는 인형 지름(0.54)보다 넉넉하게 유지해 출구에 자연스럽게 쏙 빠지도록.
-  chute: { x: -0.56, z: 0.40, halfX: 0.32, halfZ: 0.31, collectY: 0.30 },
+  // v4.3: collectY 0.30 → −0.30 — 인형이 구멍 속으로 실제로 떨어져 바닥 아래로 빠지는 게 보인 뒤 수거한다
+  chute: { x: -0.56, z: 0.40, halfX: 0.32, halfZ: 0.31, collectY: -0.30, shaftDepth: 1.0 },
 
   // ── 집게 · 캐리지 ───────────────────────────────────────────────
   // v3: 집게 전체(허브+3발+패드)를 claw.scale 배로. 벌림각 66°→72°로 넓혀
@@ -51,8 +53,8 @@ export const CONFIG = {
     scale: 2.0,          // v3: 집게 비주얼·충돌 반경 확대 배율 (1.0 → 2.0)
     xMin: -0.58, xMax: 0.58, zMin: -0.44, zMax: 0.44,   // v2: ±1.05 / −0.92~1.02
     wallMargin: 0.52,    // 진자 흔들림 시 집게 중심이 벽에서 떨어질 최소 거리(벌림 반경 0.53 − 여유)
-    hoverY: 1.04,        // v2: 2.26 → 1.58 → v3 1.04 (낮아진 천장에 맞춘 대기 높이)
-    dropY: 0.80,         // 하강 최저 허브 높이 (닫힌 패드가 인형 중심 0.23~0.27을 감싼다)
+    hoverY: 1.53,        // v2: 2.26 → v3 1.04 → v4.3 1.53 (집게 허브~바닥 인형 상단 0.49 → 0.98 m · 2.0배)
+    dropY: 0.80,         // 하강 최저 허브 높이 (닫힌 패드가 인형 중심 0.23~0.27을 감싼다 · v4.3 그대로)
     start: { x: 0.16, z: -0.14 },
     maxSpeed: 0.62,      // m/s (좁아진 레일 폭에 맞춘 속도)
     accel: 1.5,
@@ -60,8 +62,8 @@ export const CONFIG = {
     brakeAccel: 2.3,     // v4.2: 반대 방향 입력(방향 전환)에는 더 강하게 제동
     releaseBrake: 0.9,   // v4.2: 놓은 뒤 저속에서 서서히 멎는 정지 감속 (m/s²)
     coastStop: 0.015,    // v4.2: 이 속도 아래면 완전 정지
-    dropSpeed: 0.42,      // v3: 하강 거리 0.24 m (1.04→0.80)를 약 0.57초에 — v2(0.94 m/1.6 = 0.59초)와 같은 호흡
-    liftSpeed: 0.40,
+    dropSpeed: 0.95,      // v4.3: 하강 거리 0.73 m (1.53→0.80)를 약 0.77초에 — v4.2(0.24 m/0.42 = 0.57초)와 비슷한 호흡
+    liftSpeed: 0.85,      // v4.3: 상승 거리 0.73 m 를 약 0.86초에
     // ── v4.2: 집게 물리·파지 손맛 (인간이 잡는 손맛) ──────────────
     bounceAmp: 0.034,    // 인형에 닿는 순간 집게 반동(위로 튀는 최대 높이 m)
     bounceTime: 0.26,    // 반동 지속(초) — GRAB resolve(0.277s) 전에 정확히 0으로 끝난다
@@ -94,6 +96,9 @@ export const CONFIG = {
     dampingSeek: 2.8,
     dampingRelease: 8.0, // 출구 위에서 낙하 직전 빠르게 멎도록
     maxAngle: 24 * Math.PI / 180,   // v2: 28° → 짧아진 케이블(L 0.46~0.70)에 맞춰 흔들림 폭 조정
+    // v4.3: 케이블이 최대 1.19 m(pivot 1.99 − drop 0.80)까지 길어져도 수평 진폭은 v4.2와 동일하게 유지
+    //       (v4.2 최대 수평 흔들림 = sin(24°) × 0.70 m = 0.285 m)
+    maxHoriz: 0.285,
     swirlBoost: 0.62,    // v4.2: 0.55 → 0.62 — 조이스틱 빙빙 회전 → 스윙 가속 보너스
     sloshKick: 0.13,     // v4.2: 달리다 손을 놓는 순간 진자에 주는 미세 출렁임(rad/s)
   },
@@ -154,10 +159,10 @@ export const CONFIG = {
   // ── 조명 (v3: 낮아진 캐비닛에 맞춰 높이·세기 재조정) ───────────
   lights: {
     hemiSky: '#3A2B6B', hemiGround: '#12101A', hemiIntensity: 0.75,
-    spotColor: '#FFF6E5', spotIntensity: 16, spotPos: [0, 1.95, 0.25], spotTarget: [0, 0.2, 0],
+    spotColor: '#FFF6E5', spotIntensity: 16, spotPos: [0, 2.42, 0.25], spotTarget: [0, 0.2, 0],   // v4.3: 1.95 → 2.42 (천장 2.25 위)
     spotAngle: 0.86, spotPenumbra: 0.7, spotDecay: 1.55, shadowSize: 1024,
     rimColor: '#7CF6FF', rimIntensity: 4, rimPos: [0, 0.95, -0.62], rimDistance: 4.2,
-    signColor: '#FF2E93', signIntensity: 3.5, signPos: [0, 1.85, 1.0], signDistance: 3.6,
+    signColor: '#FF2E93', signIntensity: 3.5, signPos: [0, 2.34, 1.0], signDistance: 3.6,   // v4.3: 1.85 → 2.34
     leftColor: '#00F0FF', leftIntensity: 2.6, leftPos: [-1.0, 1.05, 0.45],
     rightColor: '#FFB800', rightIntensity: 2.6, rightPos: [1.0, 1.05, 0.45],
     fillColor: '#FFFFFF', fillIntensity: 3.4, fillPos: [0, 1.35, 2.0], fillDistance: 6,
@@ -179,9 +184,10 @@ export const CONFIG = {
     modes: {
       first: {
         // v2: pos [0,2.35,3.35] target [0,1.35,-0.2] fov 52 · pPos [0,2.95,5.12] pTarget [0,0.62,0] pFov 62
-        label: '1인칭', fov: 48, pos: [0, 1.60, 5.50], target: [0, 0.85, 0.0],
-        pFov: 60, pPos: [0, 1.15, 3.40], pTarget: [0, 0.62, 0.0],
-        polar: [0.58, 1.46], azim: [-0.75, 0.75], dist: [1.6, 6.2],
+        // v4.3: 캐비닛 2.25 m (Δ+0.49) — 뒤로 1.28배 물러나 집게(1.53)·인형·구멍·천장이 한 화면에 들어오게 재프레이밍
+        label: '1인칭', fov: 48, pos: [0, 1.95, 6.20], target: [0, 1.18, 0.0],
+        pFov: 60, pPos: [0, 1.45, 4.05], pTarget: [0, 0.95, 0.0],
+        polar: [0.58, 1.46], azim: [-0.75, 0.75], dist: [1.6, 7.6],
       },
       top: {
         // v2: pos [0,4.55,0.55] · pPos [0,5.55,0.5] pTarget [0,0.3,0]

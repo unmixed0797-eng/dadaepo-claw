@@ -125,6 +125,52 @@ function makeGlareTexture() {
   return t;
 }
 
+// v4.3: 배출구 통로 안쪽 벽 — 위(맑은 유리) → 아래(깊고 어두운 구멍) 그라데이션 RGBA 텍스처
+function makeChuteGlassTexture() {
+  const c = document.createElement('canvas');
+  c.width = 32; c.height = 256;
+  const g = c.getContext('2d');
+  const grd = g.createLinearGradient(0, 0, 0, 256);
+  grd.addColorStop(0.00, 'rgba(215, 248, 255, 0.42)');
+  grd.addColorStop(0.10, 'rgba(130, 226, 255, 0.36)');
+  grd.addColorStop(0.32, 'rgba(40, 108, 160, 0.62)');
+  grd.addColorStop(0.62, 'rgba(10, 20, 48, 0.86)');
+  grd.addColorStop(0.88, 'rgba(3, 4, 14, 0.96)');
+  grd.addColorStop(1.00, 'rgba(1, 1, 6, 0.99)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 32, 256);
+  // 유리 세로 하이라이트 2줄
+  g.fillStyle = 'rgba(220, 250, 255, 0.16)';
+  g.fillRect(4, 0, 2, 150);
+  g.fillRect(25, 0, 1.5, 120);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+// v4.3: 배출구 테두리 링 글로우 (가운데는 완전 투명 → 구멍이 그대로 뚫려 보인다)
+function makeChuteRimGlowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, 256, 256);
+  const inset = 26;
+  const rect = () => { g.strokeRect(inset, inset, 256 - inset * 2, 256 - inset * 2); };
+  g.save();
+  g.shadowColor = 'rgba(0, 240, 255, 0.95)';
+  g.shadowBlur = 26;
+  g.strokeStyle = 'rgba(90, 240, 255, 0.85)';
+  g.lineWidth = 10;
+  rect(); rect();
+  g.restore();
+  g.strokeStyle = 'rgba(235, 253, 255, 0.95)';
+  g.lineWidth = 4;
+  rect();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 //  집게 비주얼 (허브 + 3발 관절 + 케이블 + 골든 모드)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -571,8 +617,19 @@ export function createStage(canvas) {
   // ── 캐비닛 아래 몸체 ──────────────────────────────────────
   const bodyMat = M({ color: 0x2a2270, roughness: 0.5, metalness: 0.4 });
   const trimMat = M({ color: 0x3a3290, roughness: 0.38, metalness: 0.5 });
-  const base = box(bodyMat, W * 2 + 0.7, 0.94, D * 2 + 0.7, 0, -0.53, 0.02);
-  base.castShadow = true;
+  // v4.3: 몸체를 배출구 통로(구멍) 주위 4조각으로 분할 — 바닥(y=0)부터 y=−1.0 까지 실제로 뚫린 수직 통로
+  const BX0 = -(W + 0.35), BX1 = W + 0.35;
+  const BZ0 = -(D + 0.35) + 0.02, BZ1 = (D + 0.35) + 0.02;
+  const BY0 = -1.0, BY1 = -0.06;
+  const bHoleX0 = CH.x - CH.halfX, bHoleX1 = CH.x + CH.halfX;
+  const bHoleZ0 = CH.z - CH.halfZ, bHoleZ1 = CH.z + CH.halfZ;
+  const bH = BY1 - BY0, bCY = (BY0 + BY1) / 2;
+  const baseL = box(bodyMat, bHoleX0 - BX0, bH, BZ1 - BZ0, (BX0 + bHoleX0) / 2, bCY, (BZ0 + BZ1) / 2);
+  const baseR = box(bodyMat, BX1 - bHoleX1, bH, BZ1 - BZ0, (BX1 + bHoleX1) / 2, bCY, (BZ0 + BZ1) / 2);
+  const baseB = box(bodyMat, CH.halfX * 2, bH, bHoleZ0 - BZ0, CH.x, bCY, (BZ0 + bHoleZ0) / 2);
+  const baseF = box(bodyMat, CH.halfX * 2, bH, BZ1 - bHoleZ1, CH.x, bCY, (BZ1 + bHoleZ1) / 2);
+  baseL.castShadow = true; baseR.castShadow = true; baseB.castShadow = true; baseF.castShadow = true;
+  for (const m of [baseL, baseR, baseB, baseF]) { m.name = 'baseSegment'; m.receiveShadow = false; }
   // 몸체 하단 네온 라인 (핑크 · 시안)
   box(neon(CONFIG.colors.neonPink, 2.4, 0.3, 1.8, 0.3), W * 2 + 0.7, 0.035, 0.035, 0, -0.975, D + 0.37, false, false);
   box(neon(CONFIG.colors.neonCyan, 2.2, 0.3, 2.3, 1.1), 1.55, 0.03, 0.035, 0.62, -0.17, D + 0.37, false, false);
@@ -610,34 +667,72 @@ export function createStage(canvas) {
   box(floorMat, CH.halfX * 2, FH, hz0 + D, CH.x, FY, (-D + hz0) / 2);
   box(floorMat, CH.halfX * 2, FH, D - hz1, CH.x, FY, (D + hz1) / 2);
 
-  // 출구 슈트 안쪽 (어두운 깊이감)
-  const holeMat = M({ color: 0x04030b, roughness: 0.95, metalness: 0 });
-  const SH = 0.72;
-  box(holeMat, 0.03, SH, CH.halfZ * 2, hx0 - 0.012, -SH / 2, CH.z, false, false);
-  box(holeMat, 0.03, SH, CH.halfZ * 2, hx1 + 0.012, -SH / 2, CH.z, false, false);
-  box(holeMat, CH.halfX * 2 + 0.04, SH, 0.03, CH.x, -SH / 2, hz0 - 0.012, false, false);
-  box(holeMat, CH.halfX * 2 + 0.04, SH, 0.03, CH.x, -SH / 2, hz1 + 0.012, false, false);
-  box(holeMat, CH.halfX * 2, 0.03, CH.halfZ * 2, CH.x, -SH - 0.01, CH.z, false, false);
+  // ── v4.3: 배출구 슈트 — 실제로 뚫린 깊은 통로 (반투명 유리 벽 + 네온 모서리 + 어두운 바닥) ──
+  const SH = CH.shaftDepth || 1.0;              // 통로 깊이 (바닥 0 → −1.0)
+  const shaftH = SH - 0.02;
+  const chuteGlassMat = new THREE.MeshPhysicalMaterial({
+    map: makeChuteGlassTexture(), color: 0xbff0ff, transparent: true, opacity: 0.88,
+    roughness: 0.08, metalness: 0.1, clearcoat: 1.0, clearcoatRoughness: 0.06, reflectivity: 0.8,
+    emissive: new THREE.Color(0x1d6b8a), emissiveIntensity: 0.35,
+    side: THREE.DoubleSide, depthWrite: false,
+  });
+  const mkShaftWall = (name, w, x, z, rotY) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, shaftH), chuteGlassMat);
+    m.position.set(x, -shaftH / 2, z);
+    m.rotation.y = rotY;
+    m.name = name; m.renderOrder = 1;
+    cab.add(m);
+    return m;
+  };
+  // 통로 안쪽 4면 유리 (각각 통로 중심을 향함) — 바닥(y=0)에서 y=−0.98 까지
+  mkShaftWall('chuteShaftWallBack', CH.halfX * 2, CH.x, hz0 + 0.006, 0);
+  mkShaftWall('chuteShaftWallFront', CH.halfX * 2, CH.x, hz1 - 0.006, Math.PI);
+  mkShaftWall('chuteShaftWallLeft', CH.halfZ * 2, hx0 + 0.006, CH.z, Math.PI / 2);
+  mkShaftWall('chuteShaftWallRight', CH.halfZ * 2, hx1 - 0.006, CH.z, -Math.PI / 2);
+  // 통로 네 모서리 네온 스트립 (구멍 깊이를 시안 빛으로 보여 준다)
+  const shaftNeonMat = neon(CONFIG.colors.neonCyan, 2.2, 0.25, 2.6, 0.3);
+  for (const [cx, cz] of [[hx0 + 0.02, hz0 + 0.02], [hx1 - 0.02, hz0 + 0.02], [hx0 + 0.02, hz1 - 0.02], [hx1 - 0.02, hz1 - 0.02]]) {
+    box(shaftNeonMat, 0.018, shaftH, 0.018, cx, -shaftH / 2, cz, false, false);
+  }
+  // 통로 바닥: 깊고 어두운 구덩이 (y = −1.0) — 여기까지 뚫려 있다
+  // (무조명 MeshBasic — 빛을 받지 않아 바닥이 깊고 어둡게 보인다)
+  const shaftBottom = box(new THREE.MeshBasicMaterial({ color: 0x02020a }), CH.halfX * 2, 0.04, CH.halfZ * 2, CH.x, -SH - 0.02, CH.z, false, false);
+  shaftBottom.name = 'chuteShaftBottom';
   // 슈트 입구 네온 테두리
   const chuteRimMat = neon(CONFIG.colors.neonCyan, 2.6, 0.3, 2.4, 0);
   box(chuteRimMat, CH.halfX * 2 + 0.09, 0.022, 0.03, CH.x, 0.011, hz0 - 0.015, false, false);
   box(chuteRimMat, CH.halfX * 2 + 0.09, 0.022, 0.03, CH.x, 0.011, hz1 + 0.015, false, false);
   box(chuteRimMat, 0.03, 0.022, CH.halfZ * 2 + 0.06, hx0 - 0.015, 0.011, CH.z, false, false);
   box(chuteRimMat, 0.03, 0.022, CH.halfZ * 2 + 0.06, hx1 + 0.015, 0.011, CH.z, false, false);
-  // 슈트 위로 은은한 시안 글로우 평면
+  // v4.3: 슈트 위 시안 글로우 — 가운데가 뚫린 '테두리 링'만 (v4.2의 판 전체를 덮던 평면은 구멍을 막아 보이게 했다)
+  const rimGlowW = (CH.halfX * 2 + 0.08) * 256 / 204;
+  const rimGlowH = (CH.halfZ * 2 + 0.08) * 256 / 204;
   const chuteGlow = new THREE.Mesh(
-    new THREE.PlaneGeometry(CH.halfX * 2 + 0.5, CH.halfZ * 2 + 0.5),
-    new THREE.MeshBasicMaterial({ map: getGlowTexture(), color: 0x35e6ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false })
+    new THREE.PlaneGeometry(rimGlowW, rimGlowH),
+    new THREE.MeshBasicMaterial({ map: makeChuteRimGlowTexture(), color: 0x35e6ff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false })
   );
   chuteGlow.rotation.x = -Math.PI / 2;
-  chuteGlow.position.set(CH.x, 0.008, CH.z);
+  chuteGlow.position.set(CH.x, 0.007, CH.z);
+  chuteGlow.name = 'chuteRimGlow';
+  chuteGlow.renderOrder = 2;
   cab.add(chuteGlow);
 
   // ── 내부 벽 · 밤하늘/심해 배경 ─────────────────────────────
   const wallMat = M({ color: 0x17134a, roughness: 0.72, metalness: 0.15 });
-  box(wallMat, W * 2 + 0.24, H + 0.2, 0.08, 0, H / 2, -D - 0.05);
-  box(wallMat, 0.08, H + 0.2, D * 2 + 0.24, -W - 0.05, H / 2, 0);
-  box(wallMat, 0.08, H + 0.2, D * 2 + 0.24, W + 0.05, H / 2, 0);
+  box(wallMat, W * 2 + 0.24, H + 0.2, 0.08, 0, H / 2, -D - 0.05);     // 뒷면 벽(셀카 거울 화면이 비치는 패널)
+  // v4.3: 좌·우 옆면 완전 투명 유리 (opacity 0.10 · 얇은 모서리 프레임만 남긴다)
+  const sideGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x9fd8ff, transparent: true, opacity: 0.10, roughness: 0.06, metalness: 0.1,
+    clearcoat: 1.0, clearcoatRoughness: 0.05, reflectivity: 0.9, side: THREE.DoubleSide, depthWrite: false,
+  });
+  const sideGlassL = new THREE.Mesh(new THREE.PlaneGeometry(D * 2 + 0.24, H + 0.2), sideGlassMat);
+  sideGlassL.rotation.y = Math.PI / 2; sideGlassL.position.set(-W - 0.05, H / 2, 0);
+  sideGlassL.name = 'sideGlassL'; sideGlassL.renderOrder = 1;
+  cab.add(sideGlassL);
+  const sideGlassR = new THREE.Mesh(new THREE.PlaneGeometry(D * 2 + 0.24, H + 0.2), sideGlassMat);
+  sideGlassR.rotation.y = -Math.PI / 2; sideGlassR.position.set(W + 0.05, H / 2, 0);
+  sideGlassR.name = 'sideGlassR'; sideGlassR.renderOrder = 1;
+  cab.add(sideGlassR);
   // v3: 낮아진 천장(내부 상판) — 절반 높이 캐비닛의 '천장이 코앞' 느낌. 탑다운 시야에서는 숨긴다
   const ceiling = new THREE.Mesh(
     new THREE.PlaneGeometry(W * 2, D * 2),
@@ -673,6 +768,13 @@ export function createStage(canvas) {
   box(frameMat, 0.14, H + 0.12, 0.16, W + 0.03, H / 2, D + 0.02, true);
   box(frameMat, W * 2 + 0.4, 0.16, 0.18, 0, H + 0.02, D + 0.02, true);
   box(frameMat, W * 2 + 0.4, 0.12, 0.18, 0, 0.03, D + 0.02);
+  // v4.3: 투명 옆벽의 얇은 프레임 — 뒤 모서리 기둥 + 위·아래 옆 레일 (안이 시원하게 보이도록 얇게)
+  box(frameMat, 0.12, H + 0.12, 0.12, -W - 0.05, H / 2, -D - 0.05, true);
+  box(frameMat, 0.12, H + 0.12, 0.12, W + 0.05, H / 2, -D - 0.05, true);
+  box(frameMat, 0.09, 0.07, D * 2 + 0.16, -W - 0.05, 0.015, 0);
+  box(frameMat, 0.09, 0.07, D * 2 + 0.16, W + 0.05, 0.015, 0);
+  box(frameMat, 0.07, 0.06, D * 2 + 0.16, -W - 0.05, H - 0.01, 0);
+  box(frameMat, 0.07, 0.06, D * 2 + 0.16, W + 0.05, H - 0.01, 0);
   // 좌·우 LED 바 (청록 / 앰버)
   const ledL = neon(CONFIG.colors.neonCyan, 2.8, 0.3, 2.0, 0);
   const ledR = neon(CONFIG.colors.neonAmber, 2.8, 0.3, 2.0, Math.PI / 2);
@@ -705,6 +807,74 @@ export function createStage(canvas) {
   }
   // 유리 테두리 얇은 시안 라인
   box(neon(CONFIG.colors.neonCyan, 1.4, 0.15, 1.2, 0.4), W * 2 - 0.06, 0.018, 0.02, 0, H - 0.04, D + 0.074, false, false);
+
+  // ── v4.3: 셀카 거울 레이어 (전면 카메라 VideoTexture) ─────────
+  //  · 뒷면 패널: 뒤 벽 바로 앞 → 선명하게 비친다 (배경 별하늘을 덮는다)
+  //  · 정면 유리: 앞 유리 바로 뒤(앞) → opacity 0.14 반투명 거울 틴트만 (인형·조준 방해 X)
+  const SELFIE_BACK_OPACITY = 0.96;
+  const SELFIE_FRONT_OPACITY = 0.14;
+  const selfieBackMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: SELFIE_BACK_OPACITY, depthWrite: false, side: THREE.DoubleSide });
+  const selfieBack = new THREE.Mesh(new THREE.PlaneGeometry(W * 2 - 0.06, H - 0.06), selfieBackMat);
+  selfieBack.position.set(0, H / 2, -D + 0.035);
+  selfieBack.name = 'selfieBack'; selfieBack.renderOrder = 1; selfieBack.visible = false;
+  cab.add(selfieBack);
+  const selfieFrontMat = new THREE.MeshBasicMaterial({ color: 0xd6ecff, transparent: true, opacity: SELFIE_FRONT_OPACITY, depthWrite: false, side: THREE.DoubleSide });
+  const selfieFront = new THREE.Mesh(new THREE.PlaneGeometry(W * 2 - 0.06, H - 0.02), selfieFrontMat);
+  selfieFront.position.set(0, H / 2 + 0.02, D + 0.069);
+  selfieFront.name = 'selfieFront'; selfieFront.renderOrder = 2; selfieFront.visible = false;
+  scene.add(selfieFront);
+
+  let selfieTex = null;
+  /** v4.3: 영상 비율을 캐비닛 패널에 'cover'로 맞추고 좌우 반전(거울) — repeat.x = −rx, offset.x = ox + rx (rx=1이면 −1, 1) */
+  function fitSelfieTexture(tex, vw, vh) {
+    const planeAR = (W * 2 - 0.06) / (H - 0.06);
+    const videoAR = (vw > 0 && vh > 0) ? (vw / vh) : planeAR;
+    let rx = 1, ry = 1;
+    if (videoAR < planeAR) ry = videoAR / planeAR;    // 세로 영상 → 위아래 크롭
+    else rx = planeAR / videoAR;                      // 가로 영상 → 좌우 크롭
+    const ox = (1 - rx) / 2, oy = (1 - ry) / 2;
+    tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.repeat.set(-rx, ry);
+    tex.offset.set(ox + rx, oy);
+    tex.center.set(0, 0);
+  }
+  function createSelfieTexture(video) {
+    const t = new THREE.VideoTexture(video);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.generateMipmaps = false;
+    t.minFilter = THREE.LinearFilter;
+    t.magFilter = THREE.LinearFilter;
+    return t;
+  }
+  function setSelfieTexture(tex, vw = 0, vh = 0) {
+    selfieTex = tex || null;
+    if (selfieTex) {
+      fitSelfieTexture(selfieTex, vw, vh);
+      selfieBackMat.map = selfieTex; selfieBackMat.needsUpdate = true;
+      selfieFrontMat.map = selfieTex; selfieFrontMat.needsUpdate = true;
+      selfieBack.visible = true; selfieFront.visible = true;
+    } else {
+      selfieBackMat.map = null; selfieBackMat.needsUpdate = true;
+      selfieFrontMat.map = null; selfieFrontMat.needsUpdate = true;
+      selfieBack.visible = false; selfieFront.visible = false;
+    }
+  }
+  function selfieInfo() {
+    return {
+      backVisible: selfieBack.visible, frontVisible: selfieFront.visible,
+      backOpacity: selfieBackMat.opacity, frontOpacity: selfieFrontMat.opacity,
+      hasMap: !!(selfieBackMat.map && selfieFrontMat.map),
+      mirrorX: selfieTex ? +selfieTex.repeat.x.toFixed(3) : null,
+      offsetX: selfieTex ? +selfieTex.offset.x.toFixed(3) : null,
+      repeat: selfieTex ? [+selfieTex.repeat.x.toFixed(3), +selfieTex.repeat.y.toFixed(3)] : null,
+      offset: selfieTex ? [+selfieTex.offset.x.toFixed(3), +selfieTex.offset.y.toFixed(3)] : null,
+      planeAR: +((W * 2 - 0.06) / (H - 0.06)).toFixed(3),
+      sideGlassOpacity: sideGlassMat.opacity,
+      sideGlassNames: [sideGlassL.name, sideGlassR.name],
+      shaftDepth: CH.shaftDepth || 1.0,
+      chuteGlass: { opacity: chuteGlassMat.opacity, transparent: chuteGlassMat.transparent },
+    };
+  }
 
   // 헤더 네온 간판 (v3: 좁아진 캐비닛 폭에 맞춰 2.86×0.52 → 2.36×0.44 · 높이 H+0.42)
   box(M({ color: 0x120d34, roughness: 0.6, metalness: 0.3 }), W * 2 + 0.12, 0.44, 0.05, 0, H + 0.40, D + 0.2);
@@ -853,6 +1023,8 @@ export function createStage(canvas) {
     renderer, scene, camera, rig, canvas,
     setGolden, pulseRing, syncClaw, update, render, resize,
     glassMat, signMat,
+    // v4.3: 셀카 거울 레이어
+    createSelfieTexture, setSelfieTexture, selfieInfo,
   };
 }
 

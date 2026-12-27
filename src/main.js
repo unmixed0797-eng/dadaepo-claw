@@ -45,6 +45,8 @@ const els = {
   saveModal: $('saveModal'), saveImg: $('saveImg'), saveHint: $('saveHint'), btnSaveClose: $('btnSaveClose'), btnSaveClose2: $('btnSaveClose2'), btnSaveDownload: $('btnSaveDownload'),
   // v4.1: ℹ️ 게임 안내 모달
   btnInfo: $('btnInfo'), infoModal: $('infoModal'), btnInfoClose: $('btnInfoClose'),
+  // v4.3: 🪞 셀카 거울 버튼 · 숨은 <video>
+  btnSelfie: $('btnSelfie'), selfieVideo: $('selfieVideo'),
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -571,6 +573,32 @@ function respawnDoll() {
   x = bestX; z = bestZ;
   const rec = sim.addDoll(type, x, z, CONFIG.claw.hoverY - 0.18);   // v2: 1.05 → v3: 0.86 (더미 바로 위)
   attachMesh(rec);
+}
+
+/** v4.3: 배출구 통로로 굴러 떨어진 인형(드롭된 인형 제외)을 바닥의 빈 자리로 되돌린다 — 통로가 막히지 않게 */
+function rescueDollFromChute(doll) {
+  const rr = doll.radius;
+  let bx = 0, bz = 0, bestGap = -1;
+  for (let i = 0; i < 48; i++) {
+    const cx = (Math.random() * 2 - 1) * (CONFIG.cabinet.halfW - rr - 0.10);
+    const cz = (Math.random() * 2 - 1) * (CONFIG.cabinet.halfD - rr - 0.10);
+    const farChute = !(Math.abs(cx - CH.x) < CH.halfX + rr + 0.10 && Math.abs(cz - CH.z) < CH.halfZ + rr + 0.10);
+    if (!farChute) continue;
+    let gap = 10;
+    for (const d of sim.dolls) {
+      if (d.collected || d === doll) continue;
+      const p = d.body.position;
+      if (p.y < -0.05) continue;
+      gap = Math.min(gap, Math.hypot(p.x - cx, p.z - cz));
+    }
+    if (gap > bestGap) { bestGap = gap; bx = cx; bz = cz; }
+    if (gap > 0.54) break;
+  }
+  const b = doll.body;
+  b.wakeUp();
+  b.position.set(bx, rr + 0.06, bz);
+  b.velocity.set(0, 0, 0);
+  b.angularVelocity.set(0, 0, 0);
 }
 
 function collectDoll(doll) {
@@ -1232,10 +1260,10 @@ function renderCustomModal() {
         <span class="custom-flag ${cust ? 'on' : ''}">${cust ? '📷 내 사진' : '오리지널'}</span>
         <span class="doll-rank doll-rank-badge">${info.rank} ${info.badge}</span>
       </div>
-      <label class="custom-file-btn">
-        <span>${cust ? '📷 사진 바꾸기' : '📷 사진 넣기'}</span>
-        <input type="file" accept="image/*" class="custom-file" id="customFile_${t}" data-doll="${t}" aria-label="${escHtml(info.short)} 사진 선택">
+      <label class="custom-file-btn" for="customFile_${t}" data-doll="${t}" tabindex="0" role="button">
+        <span class="cfb-ico" aria-hidden="true">📷</span><span class="cfb-txt">${cust ? '앨범에서 사진 바꾸기' : '앨범에서 사진 선택'}</span>
       </label>
+      <input type="file" accept="image/*" class="custom-file" id="customFile_${t}" data-doll="${t}" aria-label="${escHtml(info.short)} 사진 선택 — 앨범·사진첩에서 고르기">
       ${adjust}
       <input type="text" class="custom-name" id="customName_${t}" data-doll="${t}" maxlength="${(CONFIG.custom && CONFIG.custom.nameMax) || 14}" value="${escHtml(name)}" placeholder="이름" aria-label="${escHtml(info.short)} 이름">
       <button type="button" class="ghost-btn custom-restore" data-doll="${t}" ${(cust || named) ? '' : 'disabled'}>↩ 원래대로</button>
@@ -1399,6 +1427,116 @@ function initInAppBanner() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+//  v4.3: 🪞 셀카 거울 (전면 카메라 → 캐비닛 뒷면 패널 · 앞유리 반사 레이어)
+//   · 100% 기기 안 표시: 서버 전송·녹화·저장 없음
+//   · 사용자 탭(버튼 클릭)에서만 getUserMedia 요청 (모바일 브라우저 권한 안정적)
+//   · 권한 거부·미지원·HTTP·웹뷰 → 게임은 멈추지 않고 기존 네온 배경으로 조용히 폴백 + 안내 토스트 1줄
+// ─────────────────────────────────────────────────────────────────────────────
+const SELFIE = { on: false, busy: false, error: null, stream: null, tex: null, videoW: 0, videoH: 0 };
+
+function selfieSupported() {
+  return !!(typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+}
+
+function updateSelfieUI() {
+  const b = els.btnSelfie;
+  if (!b) return;
+  b.classList.toggle('on', SELFIE.on);
+  b.classList.toggle('busy', SELFIE.busy);
+  b.textContent = SELFIE.busy ? '🪞 셀카 …' : (SELFIE.on ? '🪞 셀카 ON' : '🪞 셀카 OFF');
+  b.setAttribute('aria-pressed', SELFIE.on ? 'true' : 'false');
+  const label = SELFIE.on ? '셀카 거울 끄기' : '셀카 거울 켜기';
+  b.setAttribute('aria-label', label);
+  b.title = label + ' — 화면은 기기 안에서만 표시되고 서버로 전송되지 않아요';
+}
+
+function stopSelfieStream() {
+  if (SELFIE.stream) {
+    try { SELFIE.stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) { /* ignore */ } }); } catch (e) { /* ignore */ }
+  }
+  SELFIE.stream = null;
+  const v = els.selfieVideo;
+  if (v) {
+    try { v.pause(); } catch (e) { /* ignore */ }
+    try { v.srcObject = null; } catch (e) { /* ignore */ }
+  }
+  if (SELFIE.tex) { try { SELFIE.tex.dispose(); } catch (e) { /* ignore */ } SELFIE.tex = null; }
+  try { stage.setSelfieTexture(null); } catch (e) { /* ignore */ }
+  SELFIE.videoW = 0; SELFIE.videoH = 0;
+}
+
+function disableSelfie(reason) {
+  const was = SELFIE.on;
+  SELFIE.on = false;
+  stopSelfieStream();
+  updateSelfieUI();
+  if (was && reason !== 'silent') showToast('🪞 셀카 거울을 껐어요 — 기존 네온 배경으로 돌아갑니다', 'info', 1400);
+}
+
+function selfieErrMsg(err) {
+  const name = (err && err.name) || '';
+  const insecure = !(typeof window !== 'undefined' && window.isSecureContext);
+  if (insecure || name === 'SecurityError') return '🪞 보안(HTTPS) 연결이 아니라 셀카를 열 수 없어요 — 기존 네온 배경으로 계속해요';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') return '🪞 카메라 권한이 없어 셀카 대신 기존 네온 배경으로 계속해요';
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'NotSupportedError' || name === 'OverconstrainedError') return '🪞 셀카 카메라를 찾지 못해 기존 네온 배경으로 계속해요';
+  if (name === 'NotReadableError' || name === 'TrackStartError') return '🪞 카메라가 다른 앱에서 사용 중이에요 — 기존 네온 배경으로 계속해요';
+  return '🪞 셀카를 열 수 없어 기존 네온 배경으로 계속해요';
+}
+
+async function enableSelfie() {
+  if (SELFIE.on || SELFIE.busy) return false;
+  SELFIE.busy = true; SELFIE.error = null; updateSelfieUI();
+  try {
+    if (!selfieSupported()) throw Object.assign(new Error('unsupported'), { name: 'NotSupportedError' });
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+    } catch (e1) {
+      // facingMode 제약으로 실패하면 기본 카메라로 한 번 더 시도 (전면 카메라가 없는 기기·PC)
+      if (e1 && (e1.name === 'OverconstrainedError' || e1.name === 'NotFoundError' || e1.name === 'TypeError')) {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      } else throw e1;
+    }
+    const video = els.selfieVideo;
+    if (!video) { try { stream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ } throw new Error('no video element'); }
+    video.muted = true; video.playsInline = true;
+    try { video.setAttribute('playsinline', ''); video.setAttribute('muted', ''); video.setAttribute('autoplay', ''); } catch (e) { /* ignore */ }
+    video.srcObject = stream;
+    try { await video.play(); } catch (e) { /* 자동재생 거부 시에도 아래에서 첫 프레임을 기다린다 */ }
+    await new Promise((resolve) => {
+      if (video.readyState >= 2 && video.videoWidth > 0) return resolve();
+      let done = false;
+      const fin = () => { if (!done) { done = true; resolve(); } };
+      video.addEventListener('loadeddata', fin, { once: true });
+      video.addEventListener('playing', fin, { once: true });
+      setTimeout(fin, 2500);
+    });
+    const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+    const tex = stage.createSelfieTexture(video);
+    stage.setSelfieTexture(tex, vw, vh);
+    SELFIE.stream = stream; SELFIE.tex = tex; SELFIE.videoW = vw; SELFIE.videoH = vh;
+    SELFIE.on = true; SELFIE.busy = false;
+    updateSelfieUI();
+    showToast('🪞 셀카 거울 ON — 화면은 기기 안에서만 표시되고 서버로 전송되지 않아요', 'good', 2200);
+    sfx('click');
+    return true;
+  } catch (err) {
+    SELFIE.busy = false;
+    SELFIE.error = (err && (err.name || err.message)) || 'Error';
+    SELFIE.on = false;
+    stopSelfieStream();
+    updateSelfieUI();
+    showToast(selfieErrMsg(err), 'info', 2400);
+    return false;
+  }
+}
+
+async function toggleSelfie() {
+  if (SELFIE.busy) return;
+  if (SELFIE.on) disableSelfie(); else await enableSelfie();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 //  이벤트 바인딩
 // ─────────────────────────────────────────────────────────────────────────────
 els.btnDrop.addEventListener('pointerdown', (e) => {
@@ -1430,6 +1568,10 @@ try {
   els.btnCustomClose.addEventListener('click', () => openCustom(false));
   els.btnCustomDone.addEventListener('click', () => openCustom(false));
   els.btnCustomRestoreAll.addEventListener('click', handleCustomRestoreAll);
+  // v4.3: 🪞 셀카 버튼 — 탭 제스처로 getUserMedia (권한 거부·미지원이면 조용히 폴백)
+  if (els.btnSelfie) els.btnSelfie.addEventListener('click', () => { toggleSelfie(); });
+  window.addEventListener('pagehide', () => { try { stopSelfieStream(); } catch (e) { /* ignore */ } });
+  window.addEventListener('beforeunload', () => { try { stopSelfieStream(); } catch (e) { /* ignore */ } });
   els.customModal.addEventListener('pointerdown', (e) => { if (e.target === els.customModal) openCustom(false); });
   // v4.1: ℹ️ 안내 모달 — 버튼 · 닫기 · 바깥 탭
   if (els.btnInfo) els.btnInfo.addEventListener('click', () => openInfo(true));
@@ -1465,6 +1607,13 @@ try {
     if (b && !b.disabled) handleCustomRestore(b.dataset.doll);
   });
   els.customGrid.addEventListener('keydown', (e) => {
+    // v4.3: 키보드로도 사진 선택 버튼(label[for])을 열 수 있다 — 마우스·터치는 네이티브 <label for>가 직접 연다
+    if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.classList && e.target.classList.contains('custom-file-btn')) {
+      e.preventDefault();
+      const inp = document.getElementById(e.target.getAttribute('for') || '');
+      if (inp && inp.classList.contains('custom-file')) inp.click();
+      return;
+    }
     if (e.key === 'Enter' && e.target && e.target.classList && e.target.classList.contains('custom-name')) {
       e.preventDefault(); e.target.blur();
     }
@@ -1639,7 +1788,15 @@ function stepGame(H) {
             };
             const d = sim.releaseGrip();
             G.droppedDoll = d;
-            if (d) { d.body.wakeUp(); sfx('click'); }
+            if (d) {
+              d.body.wakeUp();
+              // v4.3: 배출구 구멍 중앙으로 곧게 떨어지도록 수평 위치를 ±2cm 안으로 맞춘다 (집게 축 아래 4~5cm 오차 보정)
+              d.body.position.x = CH.x + Math.max(-0.02, Math.min(0.02, d.body.position.x - CH.x));
+              d.body.position.z = CH.z + Math.max(-0.02, Math.min(0.02, d.body.position.z - CH.z));
+              d.body.velocity.x = 0; d.body.velocity.z = 0;
+              d.body.angularVelocity.set(0, 0, 0);
+              sfx('click');
+            }
           }
         }
         if (a && a.slipPhase === 'swing' && a.slipDelay != null && !a.slipped && !a.doubleCatch && G.stateT >= a.slipDelay) doSlip();
@@ -1667,6 +1824,12 @@ function stepGame(H) {
   }
 
   sim.step(H);
+
+  // v4.3: 배출구 통로에 굴러 떨어진 인형(드롭 중인 인형 제외)은 바닥으로 되돌린다 (통로 막힘·매몰 방지)
+  for (const d of sim.dolls) {
+    if (d.collected || d === G.droppedDoll) continue;
+    if (d.body.position.y < -0.05) rescueDollFromChute(d);
+  }
 
   // 인형 메시 동기화
   for (const d of sim.dolls) {
@@ -1745,6 +1908,7 @@ document.addEventListener('visibilitychange', () => { lastFrame = performance.no
 async function boot() {
   // v4: 카카오톡/인스타 인앱 브라우저 안내 배너 (감지되면 상단 1줄 표시)
   initInAppBanner();
+  updateSelfieUI();     // v4.3: 🪞 셀카 버튼 초기 상태 (OFF)
 
   // 한글 폰트(웹폰트) 준비를 잠깐 기다렸다가 네온 간판/도감을 그림 (최대 1.2초)
   try {
@@ -2048,4 +2212,169 @@ window.__t010 = {
     };
   },
   customStoredCount() { return countCustomStored(); },
+  // ── v4.3 debug API (배출구 통로 · 투명 옆벽 · 셀카 · 높이 2배 · 사진 선택) ──
+  selfieState() {
+    const info = stage.selfieInfo();
+    const tr = SELFIE.stream && SELFIE.stream.getVideoTracks ? SELFIE.stream.getVideoTracks()[0] : null;
+    const v = els.selfieVideo;
+    return {
+      on: SELFIE.on, busy: SELFIE.busy, supported: selfieSupported(), error: SELFIE.error,
+      hasStream: !!SELFIE.stream, trackState: tr ? tr.readyState : null,
+      videoW: v ? v.videoWidth : 0, videoH: v ? v.videoHeight : 0, videoPaused: v ? v.paused : null,
+      buttonText: els.btnSelfie ? els.btnSelfie.textContent : '', buttonOn: !!(els.btnSelfie && els.btnSelfie.classList.contains('on')),
+      buttonPressed: els.btnSelfie ? els.btnSelfie.getAttribute('aria-pressed') : null,
+      toastText: els.toast ? els.toast.textContent : '', toastShown: !!(els.toast && els.toast.classList.contains('show')),
+      ...info,
+    };
+  },
+  toggleSelfie() { return toggleSelfie(); },
+  selfieFit(vw, vh) { if (!SELFIE.tex) return null; stage.setSelfieTexture(SELFIE.tex, vw, vh); return this.selfieState(); },
+  enableSelfie() { return enableSelfie(); },
+  disableSelfie(reason) { disableSelfie(reason || 'api'); return this.selfieState(); },
+  heightMetrics() {
+    const claw = stage.scene.getObjectByName('claw');
+    if (!claw) return null;
+    claw.updateMatrixWorld(true);
+    let minY = Infinity, maxY = -Infinity;
+    const v = new THREE.Vector3();
+    claw.traverse((o) => {
+      if (!o.isMesh) return;
+      const mat = o.material;
+      if (mat && mat.opacity === 0) return;
+      const g = o.geometry;
+      if (!g) return;
+      if (!g.boundingBox) g.computeBoundingBox();
+      const bb = g.boundingBox;
+      if (!bb) return;
+      for (const x of [bb.min.x, bb.max.x]) for (const y of [bb.min.y, bb.max.y]) for (const z of [bb.min.z, bb.max.z]) {
+        v.set(x, y, z); o.localToWorld(v);
+        if (v.y < minY) minY = v.y; if (v.y > maxY) maxY = v.y;
+      }
+    });
+    let dollTop = -Infinity, floorDollTop = -Infinity;
+    for (const d of sim.dolls) {
+      if (d.collected) continue;
+      const top = d.body.position.y + d.radius;
+      if (top > dollTop) dollTop = top;
+      if (d.body.position.y < 0.6 && top > floorDollTop) floorDollTop = top;
+    }
+    return {
+      hoverY: CONFIG.claw.hoverY, dropY: CONFIG.claw.dropY,
+      cabinet: { ...CONFIG.cabinet }, chute: { ...CONFIG.chute },
+      hubY: +sim.claw.y.toFixed(3),
+      clawBottomY: +minY.toFixed(3), clawTopY: +maxY.toFixed(3),
+      clawBottomBelowHub: +(sim.claw.y - minY).toFixed(3),
+      dollTopY: +dollTop.toFixed(3), floorDollTopY: +floorDollTop.toFixed(3),
+      gapBottomToFloorDollTop: +(minY - floorDollTop).toFixed(3),
+      gapBottomToHighestDoll: +(minY - dollTop).toFixed(3),
+      gapHubToFloorDollTop: +(sim.claw.y - floorDollTop).toFixed(3),
+      gapHubToHighestDoll: +(sim.claw.y - dollTop).toFixed(3),
+    };
+  },
+  chuteProbe() {
+    const R = new THREE.Raycaster();
+    const down = new THREE.Vector3(0, -1, 0);
+    const meshes = [];
+    stage.scene.traverse((o) => { if (o.isMesh && o.visible) meshes.push(o); });
+    const cast = (x, z) => {
+      R.set(new THREE.Vector3(x, 2.15, z), down);
+      R.far = 8;
+      const hits = R.intersectObjects(meshes, false)
+        .filter((h) => h.object && h.object.isMesh && h.object.visible);
+      return hits.slice(0, 10).map((h) => ({
+        name: h.object.name || '(unnamed)', y: +h.point.y.toFixed(3),
+        mat: h.object.material && h.object.material.type,
+        transparent: !!(h.object.material && h.object.material.transparent),
+        opacity: h.object.material ? +h.object.material.opacity.toFixed(2) : 1,
+      }));
+    };
+    const opaque = (arr) => arr.filter((h) => !h.transparent || h.opacity >= 0.9);
+    const center = cast(CH.x, CH.z);
+    const corner = cast(CH.x + CH.halfX - 0.04, CH.z + CH.halfZ - 0.04);
+    const outside = cast(CH.x + CH.halfX + 0.12, CH.z);
+    const names = [];
+    stage.scene.traverse((o) => { if (o.name && /chute|sideGlass|selfie/i.test(o.name)) names.push(o.name); });
+    // v4.3: 구멍 테두리 글로우 텍스처 알파 — 가운데(0.5,0.5)는 완전 투명, 테두리 픽셀은 불투명
+    let rimAlpha = null;
+    const rg = stage.scene.getObjectByName('chuteRimGlow');
+    if (rg && rg.material && rg.material.map && rg.material.map.image && rg.material.map.image.getContext) {
+      const img = rg.material.map.image, cg = img.getContext('2d');
+      // 한 줄을 한 번에 읽는다 (getImageData 1회 — 다중 되읽기 경고 방지)
+      const row = cg.getImageData(0, Math.floor(img.height / 2), img.width, 1).data;
+      rimAlpha = { center: row[(Math.floor(img.width / 2)) * 4 + 3], rim: row[26 * 4 + 3] };
+    }
+    // 좌·우 옆면 '벽판' 자리(|x| ≈ halfW+0.05, 안쪽 z, 벽 높이 0.5 이상)에 불투명 메시가 남아 있는지 (얇은 프레임·하부 몸체는 제외)
+    const W = CONFIG.cabinet.halfW, D = CONFIG.cabinet.halfD, HH = CONFIG.cabinet.height;
+    const sideOpaqueHits = [];
+    stage.scene.traverse((o) => {
+      if (!o.isMesh || !o.material || (o.material.transparent && o.material.opacity < 0.5)) return;
+      if (!o.geometry) return;
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      const bb = o.geometry.boundingBox; if (!bb) return;
+      const h = bb.max.y - bb.min.y;
+      const p = o.position;
+      if (Math.abs(Math.abs(p.x) - (W + 0.05)) < 0.08 && p.z > -D + 0.25 && p.z < D - 0.25 && p.y > 0.3 && p.y < HH - 0.3 && h > 0.5) {
+        sideOpaqueHits.push({ name: o.name || '(unnamed)', x: +p.x.toFixed(2), y: +p.y.toFixed(2), h: +h.toFixed(2) });
+      }
+    });
+    const sideOpaque = sideOpaqueHits.length;
+    return {
+      chute: { ...CH }, center, corner, outside,
+      centerOpaque: opaque(center), cornerOpaque: opaque(corner), outsideOpaque: opaque(outside),
+      chuteObjects: names, rimAlpha, sideOpaque, sideOpaqueHits,
+    };
+  },
+  screenInfo() {
+    const cam = stage.camera;
+    cam.updateMatrixWorld(true);
+    const V = cam.position.constructor;
+    const proj = (x, y, z) => {
+      const v = new V(x, y, z).project(cam);
+      return { x: +v.x.toFixed(3), y: +v.y.toFixed(3), z: +v.z.toFixed(3) };
+    };
+    let topDoll = null;
+    for (const d of sim.dolls) {
+      if (d.collected || d.body.position.y > 0.6) continue;
+      if (!topDoll || d.body.position.z < topDoll.z) topDoll = { x: d.body.position.x, y: d.body.position.y + d.radius, z: d.body.position.z };
+    }
+    return {
+      clawHub: proj(sim.claw.x, sim.claw.y, sim.claw.z),
+      clawBottom: proj(sim.claw.x, sim.claw.y - 0.518, sim.claw.z),
+      pileTop: topDoll ? proj(topDoll.x, topDoll.y, topDoll.z) : null,
+      holeCenter: proj(CH.x, 0, CH.z),
+      holeFarEdge: proj(CH.x, 0, CH.z - CH.halfZ),
+      ceilingFront: proj(0, CONFIG.cabinet.height, CONFIG.cabinet.halfD),
+      camera: { mode: stage.rig.mode, pos: cam.position.toArray().map((v) => +v.toFixed(2)), fov: +cam.fov.toFixed(1) },
+    };
+  },
+  customFileInfo(type = 'pobi') {
+    const inp = document.getElementById('customFile_' + type);
+    const lbl = document.querySelector('label.custom-file-btn[for="customFile_' + type + '"]');
+    if (!inp) return null;
+    const cs = getComputedStyle(inp);
+    const ir = inp.getBoundingClientRect();
+    const lr = lbl ? lbl.getBoundingClientRect() : null;
+    const ls = lbl ? getComputedStyle(lbl) : null;
+    const guide = document.getElementById('customAlbumGuide');
+    const fab = document.getElementById('btnCustom');
+    const fr = fab ? fab.getBoundingClientRect() : null;
+    const fs = fab ? getComputedStyle(fab) : null;
+    return {
+      exists: true, type, tag: inp.tagName, inputType: inp.type, id: inp.id,
+      accept: inp.getAttribute('accept'), hasCapture: inp.hasAttribute('capture'),
+      display: cs.display, visibility: cs.visibility, opacity: cs.opacity,
+      width: +ir.width.toFixed(1), height: +ir.height.toFixed(1),
+      insideLabel: !!(lbl && lbl.contains(inp)),
+      labelFor: lbl ? lbl.getAttribute('for') : null,
+      labelText: lbl ? lbl.textContent.replace(/\s+/g, ' ').trim() : null,
+      labelRole: lbl ? lbl.getAttribute('role') : null,
+      labelTabIndex: lbl ? lbl.tabIndex : null,
+      labelRect: lr ? { w: Math.round(lr.width), h: Math.round(lr.height), top: Math.round(lr.top), left: Math.round(lr.left) } : null,
+      labelFontSize: ls ? ls.fontSize : null,
+      guideText: guide ? guide.textContent.replace(/\s+/g, ' ').trim() : null,
+      guideVisible: guide ? getComputedStyle(guide).display !== 'none' : false,
+      customFab: fab ? { text: fab.textContent.replace(/\s+/g, ' ').trim(), w: Math.round(fr.width), h: Math.round(fr.height), fontSize: fs.fontSize, top: Math.round(fr.top), right: Math.round(fr.right) } : null,
+      inputIds: Array.from(document.querySelectorAll('#customGrid input.custom-file')).map((e) => e.id),
+    };
+  },
 };

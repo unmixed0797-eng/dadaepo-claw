@@ -666,3 +666,88 @@ body.has-inapp .info-fab { top: calc(142px + env(safe-area-inset-top)); }
 .custom-sld::-moz-range-track { height: 4px; border-radius: 999px; background: linear-gradient(90deg, #3df5ff, #ff2e93); }
 .custom-sld::-moz-range-thumb { width: 15px; height: 15px; border-radius: 50%; background: #fff; border: 2px solid #00c9dd; }
 .custom-sld:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(255, 210, 63, .55); }
+
+/* ══════════════════════════════════════════════════════════════════
+   T-010 v4.3 — 🪞 셀카 버튼 · 앨범에서 사진 선택 버튼 강조 · 모달 안내
+   ══════════════════════════════════════════════════════════════════ */
+
+/* ── 🪞 셀카 ON/OFF 칩 (HUD 3번째 줄 가운데) ──────────────────── */
+.row-3 { gap: 6px; }
+.selfie-chip {
+  flex: 0 0 auto; height: 26px; padding: 0 9px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 900; white-space: nowrap; letter-spacing: -.2px;
+  border: 1px solid rgba(255, 210, 63, .6); background: rgba(255, 210, 63, .14); color: #ffe9a6;
+  pointer-events: auto;
+}
+.selfie-chip.on {
+  background: linear-gradient(180deg, #ff7ac0, #ff2e93); color: #fff; border-color: #ffd6ec;
+  box-shadow: 0 0 14px rgba(255, 46, 147, .8);
+}
+.selfie-chip.busy { opacity: .7; }
+.selfie-chip:active { transform: scale(.95); }
+.selfie-chip:focus-visible { outline: 2px solid #ffd23f; outline-offset: 2px; }
+@media (max-width: 350px) { .selfie-chip { font-size: 9.5px; padding: 0 6px; } }
+
+/* ── 셀카 VideoTexture 소스용 숨은 <video> (DOM 에는 있어야 iOS 재생 가능) ── */
+.selfie-video {
+  position: fixed; left: 0; bottom: 0; width: 2px; height: 2px;
+  opacity: 0.01; pointer-events: none; z-index: 0;
+}
+
+/* ── 📷 내 사진 인형 플로팅 버튼 강조 (v4.3) ───────────────────── */
+.custom-fab {
+  height: 42px; padding: 0 13px 0 12px; gap: 5px; font-size: 13.5px;
+  border: 1.5px solid rgba(124, 246, 255, .95);
+  background: linear-gradient(180deg, rgba(0, 196, 226, .94), rgba(34, 26, 104, .96));
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .5), 0 0 18px rgba(0, 240, 255, .45);
+  animation: customFabPulse 2.4s ease-in-out infinite;
+}
+.custom-fab .cf-ico { font-size: 17px; }
+.custom-fab .cf-new {
+  font-size: 9.5px; font-weight: 900; padding: 2px 6px; border-radius: 999px;
+  background: #ffd23f; color: #3a2600; letter-spacing: -.1px;
+}
+@keyframes customFabPulse {
+  0%, 100% { box-shadow: 0 6px 22px rgba(0, 0, 0, .5), 0 0 14px rgba(0, 240, 255, .35); }
+  50% { box-shadow: 0 6px 22px rgba(0, 0, 0, .5), 0 0 26px rgba(0, 240, 255, .85); }
+}
+@media (max-width: 350px) { .custom-fab .cf-new { display: none; } }
+
+/* ── 컬렉션 헤더의 내 사진 인형 버튼도 또렷하게 ───────────────── */
+.book-custom-btn {
+  height: 34px; padding: 0 11px; font-size: 12px; border-radius: 10px; font-weight: 900;
+  border-color: rgba(0, 240, 255, .9); color: #032029;
+  background: linear-gradient(180deg, #4cf7ff, #00b4cc);
+  box-shadow: 0 0 12px rgba(0, 240, 255, .4);
+}
+
+/* ── 모달 상단 📷 앨범에서 사진 선택하기 안내 1줄 ───────────────── */
+.custom-album-guide {
+  flex: 0 0 auto; margin: 0 0 8px; padding: 6px 9px; border-radius: 10px;
+  font-size: 11.5px; font-weight: 800; line-height: 1.4; word-break: keep-all; text-align: center;
+  color: #eaffff; background: rgba(255, 210, 63, .14); border: 1px solid rgba(255, 210, 63, .6);
+}
+.custom-album-guide b { color: #ffe27a; }
+
+/* ── v4.3: 인형 카드 사진 선택 버튼 (label[for]) — 크게 44px · 또렷하게 ── */
+.custom-card { position: relative; }
+.custom-file-btn {
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  min-height: 44px; height: 44px; padding: 0 8px;
+  border-radius: 12px; border: 1.5px solid rgba(124, 246, 255, .95);
+  background: linear-gradient(180deg, #4cf7ff, #00b4cc); color: #032029;
+  font-size: 13px; font-weight: 900; letter-spacing: -.2px; overflow: hidden; cursor: pointer;
+  box-shadow: 0 0 16px rgba(0, 240, 255, .45), inset 0 -3px 6px rgba(0, 90, 110, .25);
+  -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; white-space: nowrap;
+}
+.custom-file-btn .cfb-ico { font-size: 15px; }
+.custom-file-btn:active { transform: scale(.97); }
+.custom-file-btn:focus-visible { outline: 2px solid #ffd23f; outline-offset: 2px; }
+
+/* v4.3: <label for> 와 연결된 숨은 파일 입력 — display:none 아님(1px · opacity 0)
+   삼성 인터넷·아이폰 Safari·인앱 웹뷰에서도 라벨 탭으로 갤러리/사진첩이 100% 열린다 */
+.custom-file {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; opacity: 0;
+  pointer-events: none;
+}

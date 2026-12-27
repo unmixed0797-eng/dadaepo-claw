@@ -34,9 +34,12 @@ export class ClawSim {
     this.matFloor = new CANNON.Material('floor');
     this.matDoll = new CANNON.Material('doll');
     this.matWall = new CANNON.Material('wall');
+    // v4.3: 배출구 통로 전용 재질 — 아주 매끄럽고 반발 0 (인형이 통로 벽에 끼이거나 튕기지 않고 쑥 미끄러져 떨어진다)
+    this.matChute = new CANNON.Material('chute');
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.matFloor, this.matDoll, { friction: 0.62, restitution: 0.10 }));
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.matDoll, this.matDoll, { friction: 0.45, restitution: 0.14 }));
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.matWall, this.matDoll, { friction: 0.35, restitution: 0.30 }));
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.matChute, this.matDoll, { friction: 0.01, restitution: 0.01 }));
 
     this.dollSeq = 0;
     this.dolls = [];
@@ -56,7 +59,7 @@ export class ClawSim {
       x: CONFIG.claw.start.x, z: CONFIG.claw.start.z,
       vx: 0, vz: 0, ax: 0, az: 0,
     };
-    // 케이블 진자 (v3: 낮아진 캐비닛 → 케이블 길이 L = pivotY − hub 높이 ≈ 0.46~0.70 m)
+    // 케이블 진자 (v3: 낮아진 캐비닛 → 케이블 길이 L = pivotY − hub 높이 ≈ 0.46~0.70 m · v4.3: 대기 0.46 그대로, 하강 최저 1.19 m)
     this.cable = { len: CONFIG.cabinet.pivotY - CONFIG.claw.hoverY, thetaX: 0, thetaZ: 0, omegaX: 0, omegaZ: 0 };
     // 집게 상태
     this.claw = {
@@ -102,13 +105,14 @@ export class ClawSim {
     this._box(CH.halfX, T, (hz0 + D) / 2, CH.x, -T, (-D + hz0) / 2);
     // 4) 구멍 앞쪽 얇은 턱 (z: hz1→D)
     this._box(CH.halfX, T, (D - hz1) / 2, CH.x, -T, (D + hz1) / 2);
-    // 5) 슈트 바닥(받이)
-    this._box(CH.halfX, 0.05, CH.halfZ, CH.x, -0.78, CH.z, this.matFloor);
-    // 6) 슈트 안쪽 벽 4면 (인형이 구멍으로 굴러 들어오도록 깔때기 느낌)
-    this._box(0.04, 0.4, CH.halfZ, hx0 - 0.04, -0.40, CH.z, this.matWall);
-    this._box(0.04, 0.4, CH.halfZ, hx1 + 0.04, -0.40, CH.z, this.matWall);
-    this._box(CH.halfX, 0.4, 0.04, CH.x, -0.40, hz0 - 0.04, this.matWall);
-    this._box(CH.halfX, 0.4, 0.04, CH.x, -0.40, hz1 + 0.04, this.matWall);
+    // 5) 슈트 바닥(받이) — v4.3: 통로는 1.0 m 깊이까지 뚫려 있고, 인형은 y<collectY(−0.30)에서 수거된다
+    const LIP = 0.012;   // v4.3: 통로 안쪽으로 12 mm 덧대어, 떨어지는 인형이 바닥 절단면(matFloor)이 아니라 매끄러운 matChute 와만 닿게 한다
+    this._box(CH.halfX + LIP, 0.05, CH.halfZ + LIP, CH.x, -0.78, CH.z, this.matChute);
+    // 6) 슈트 안쪽 벽 4면 (v4.3: matChute — 끼임·튕김 없이 미끄러져 떨어짐)
+    this._box(0.04, 0.4, CH.halfZ + LIP * 2, hx0 - 0.04 + LIP, -0.40, CH.z, this.matChute);
+    this._box(0.04, 0.4, CH.halfZ + LIP * 2, hx1 + 0.04 - LIP, -0.40, CH.z, this.matChute);
+    this._box(CH.halfX + LIP * 2, 0.4, 0.04, CH.x, -0.40, hz0 - 0.04 + LIP, this.matChute);
+    this._box(CH.halfX + LIP * 2, 0.4, 0.04, CH.x, -0.40, hz1 + 0.04 - LIP, this.matChute);
 
     // 벽 4면
     const wy = H / 2;
@@ -366,8 +370,14 @@ export class ClawSim {
   _applyClawPosition() {
     const cb = this.cable, c = this.carriage, k = this.claw;
     const L = Math.max(0.2, CONFIG.cabinet.pivotY - k.y);
-    k.x = c.x + L * Math.sin(cb.thetaX);
-    k.z = c.z + L * Math.sin(cb.thetaZ);
+    // v4.3: 케이블이 최대 1.19 m(pivot 1.99 − drop 0.80)까지 길어져도 수평 진폭은 v4.2와 동일하게 제한
+    //       (v4.2 최대 수평 흔들림 = sin(24°) × 0.70 m ≈ 0.285 m · 대기 높이 L=0.46에서는 상한 미적용)
+    let dx = L * Math.sin(cb.thetaX), dz = L * Math.sin(cb.thetaZ);
+    const maxH = CONFIG.pendulum.maxHoriz || 0;
+    const h = Math.hypot(dx, dz);
+    if (maxH > 0 && h > maxH) { const sc = maxH / h; dx *= sc; dz *= sc; }
+    k.x = c.x + dx;
+    k.z = c.z + dz;
     // 벽을 뚫지 않도록 제한 — v3: 커진 집게(벌림 반경 ≈0.53)가 벽·유리에 닿지 않게 wallMargin 만큼 안쪽
     const M = CONFIG.claw.wallMargin;
     const W = CONFIG.cabinet.halfW - M, D = CONFIG.cabinet.halfD - M;
