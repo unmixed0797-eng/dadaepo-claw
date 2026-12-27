@@ -7,7 +7,7 @@
 
 export const CONFIG = {
   appName: '다대포 인형가게',
-  version: '4.1.0',   // v4.1: 게임 소개·개인정보처리방침·이용약관·문의 페이지 + 사진 삭제 안전장치
+  version: '4.2.0',   // v4.2: 집게 물리·파지 손맛(반동·무게·흔들림) + 내 사진 봉제 얼굴(페더·천질감·틴트·확대/위치 조정)
   storageKey: 't010_dadepo_claw_v1',
 
   // ── v4: 내 사진으로 인형 만들기 (100% 브라우저 로컬 · 서버 전송 0) ─────────
@@ -20,6 +20,13 @@ export const CONFIG = {
     lsKey: 't010_dadepo_custom_v1',
     shareFirst: true,     // navigator.share({ files }) 우선 → <a download> → 길게 눌러 저장 폴백
     inAppRe: 'KAKAOTALK|Instagram|FBAN|FBAV',
+    // v4.2: 내 사진 봉제 얼굴 — 확대·위치 미세 조정 슬라이더 · 틴트 블렌드
+    zoomMin: 1.0, zoomMax: 2.2, zoomStep: 0.05,   // 확대 (1.0× ~ 2.2×)
+    offYMin: -1, offYMax: 1, offYStep: 0.02,      // 위·아래 위치 (−1 위 ~ +1 아래)
+    offYShift: 0.32,     // offY ±1 → 사진 세로 높이의 ±32% 이동
+    tintMix: 0.20,       // 몸통 천(벨보아) 색을 사진 가장자리 평균색으로 섞는 비율
+    portraitMix: 0.72,   // 포트레이트 배경 = 인형 원래 색 28% + 가장자리 색 72%
+    feather: { rx: 0.46, ry: 0.47, solid: 0.60 }, // 타원 페더 마스크 (가로·세로 반지름, 100% 불투명 구간)
   },
 
   // ── 캐비닛 치수 (내부 바닥 중앙 = 원점, 정면 유리 = +Z) ──────────────
@@ -49,9 +56,26 @@ export const CONFIG = {
     start: { x: 0.16, z: -0.14 },
     maxSpeed: 0.62,      // m/s (좁아진 레일 폭에 맞춘 속도)
     accel: 1.5,
-    inertia: 1.6,        // 조이스틱을 놓았을 때 속도 감쇠
+    inertia: 1.25,       // v4.2: 1.6 → 1.25 — 조이스틱을 놓으면 관성으로 더 부드럽게 미끄러진다
+    brakeAccel: 2.3,     // v4.2: 반대 방향 입력(방향 전환)에는 더 강하게 제동
+    releaseBrake: 0.9,   // v4.2: 놓은 뒤 저속에서 서서히 멎는 정지 감속 (m/s²)
+    coastStop: 0.015,    // v4.2: 이 속도 아래면 완전 정지
     dropSpeed: 0.42,      // v3: 하강 거리 0.24 m (1.04→0.80)를 약 0.57초에 — v2(0.94 m/1.6 = 0.59초)와 같은 호흡
     liftSpeed: 0.40,
+    // ── v4.2: 집게 물리·파지 손맛 (인간이 잡는 손맛) ──────────────
+    bounceAmp: 0.034,    // 인형에 닿는 순간 집게 반동(위로 튀는 최대 높이 m)
+    bounceTime: 0.26,    // 반동 지속(초) — GRAB resolve(0.277s) 전에 정확히 0으로 끝난다
+    digCurl: 0.34,       // 인형을 감쌀 때 집게발 끝 마디가 안쪽으로 더 파고드는 각도(rad)
+    digTime: 0.16,       // 감쌈(파고듦) 0→1 속도(초)
+    liftEaseTime: 0.22,  // 들어 올리기 무게감: 0.22초에 걸쳐 서서히 가속(처짐)
+    liftSag: 0.030,      // 무게 처짐 스프링 최대 처짐(m · 약 1.7 cm, 0.15~0.25s 구간)
+    liftSagFreq: 9.0,    // 처짐 스프링 각주파수(rad/s)
+    liftSagDamp: 6.0,    // 처짐 스프링 감쇠
+    swayGain: 0.55,      // 캐리 중 인형이 이동 가속도 반대쪽으로 기우는 계수
+    swayAccel: 1.3,      // 캐리 중 좌우로 살짝 출렁이는 가속(m/s²)
+    swayAccelMax: 2.4,   // 가속도 반대쪽 기울기에 쓰는 가속도 상한(m/s²)
+    swayFreq: 0.85,      // 출렁임 주기(Hz) — 인형 진자 고유진동(≈1.3Hz)보다 낮게 두어 공진 방지
+    carrySpinDamp: 5.0,  // 캐리 중 인형 기울기 흔들림 감쇠(1/s) — 살짝 기울며 흔들리는 정도로 제한
     swingSpeed: 0.62,
     openAngle: 72 * Math.PI / 180,   // v2: 66°
     closeAngle: 14 * Math.PI / 180,
@@ -65,12 +89,13 @@ export const CONFIG = {
   // ── 케이블 진자 스윙 ────────────────────────────────────────────
   pendulum: {
     g: 9.81,
-    dampingAim: 1.5,
-    dampingCarry: 0.7,
+    dampingAim: 1.15,    // v4.2: 1.5 → 1.15 — 멈출 때 케이블·집게 진자가 미세하게 더 오래 출렁인다
+    dampingCarry: 0.62,  // v4.2: 0.7 → 0.62 — 캐리 중 출렁임 유지
     dampingSeek: 2.8,
     dampingRelease: 8.0, // 출구 위에서 낙하 직전 빠르게 멎도록
     maxAngle: 24 * Math.PI / 180,   // v2: 28° → 짧아진 케이블(L 0.46~0.70)에 맞춰 흔들림 폭 조정
-    swirlBoost: 0.55,    // 조이스틱 빙빙 회전 → 스윙 가속 보너스
+    swirlBoost: 0.62,    // v4.2: 0.55 → 0.62 — 조이스틱 빙빙 회전 → 스윙 가속 보너스
+    sloshKick: 0.13,     // v4.2: 달리다 손을 놓는 순간 진자에 주는 미세 출렁임(rad/s)
   },
 
   // ── cannon-es 물리 ──────────────────────────────────────────────

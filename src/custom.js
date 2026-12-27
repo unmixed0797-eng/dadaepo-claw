@@ -35,7 +35,15 @@ function normalizeRec(r) {
   const dataUrl = (typeof r.dataUrl === 'string' && /^data:image\//.test(r.dataUrl)) ? r.dataUrl : null;
   const name = cleanName(r.name);
   if (!dataUrl && !name) return null;
-  return { type: r.type, dataUrl, name, updatedAt: r.updatedAt || Date.now() };
+  // v4.2: 확대(zoom 1.0~2.2) · 위·아래 위치(offY −1~1) — 없으면 기본값
+  const zMin = CFG.zoomMin || 1.0, zMax = CFG.zoomMax || 2.2;
+  let zoom = Number(r.zoom);
+  if (!isFinite(zoom)) zoom = 1;
+  zoom = Math.max(zMin, Math.min(zMax, Math.round(zoom * 100) / 100));
+  let offY = Number(r.offY);
+  if (!isFinite(offY)) offY = 0;
+  offY = Math.max(-1, Math.min(1, Math.round(offY * 100) / 100));
+  return { type: r.type, dataUrl, name, zoom, offY, updatedAt: r.updatedAt || Date.now() };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -160,15 +168,31 @@ export function getCustomState() {
   return { backend: getCustomBackend(), dbOpen: !!db, items, customTypes };
 }
 
-/** 사진(dataURL) 저장 — 이름은 기존 값 유지 */
+/** 사진(dataURL) 저장 — 이름은 기존 값 유지 · v4.2: 새 사진은 확대 1.0× · 위치 가운데로 초기화 */
 export async function setCustomPhoto(type, dataUrl) {
   if (!CUSTOM_TYPES.includes(type)) throw new Error('unknown doll type: ' + type);
   if (typeof dataUrl !== 'string' || !/^data:image\//.test(dataUrl)) throw new Error('잘못된 이미지 데이터예요');
   const prev = store.get(type) || {};
-  const rec = normalizeRec({ type, dataUrl, name: prev.name || null, updatedAt: Date.now() });
+  const rec = normalizeRec({ type, dataUrl, name: prev.name || null, zoom: 1, offY: 0, updatedAt: Date.now() });
   store.set(type, rec);
   const where = await persist(type, rec);
   return { ...rec, where };
+}
+
+/** v4.2: 확대·위·아래 위치 미세 조정 저장 (사진이 있을 때만) */
+export async function setCustomAdjust(type, patch = {}) {
+  if (!CUSTOM_TYPES.includes(type)) throw new Error('unknown doll type: ' + type);
+  const prev = store.get(type);
+  if (!prev || !prev.dataUrl) return null;
+  const rec = normalizeRec({
+    ...prev,
+    zoom: patch.zoom == null ? prev.zoom : patch.zoom,
+    offY: patch.offY == null ? prev.offY : patch.offY,
+    updatedAt: Date.now(),
+  });
+  store.set(type, rec);
+  await persist(type, rec);
+  return { ...rec };
 }
 
 /** 이름 변경 — 사진 없이 이름만 바꿔도 저장(원래 이름으로 비우면 오리지널) */

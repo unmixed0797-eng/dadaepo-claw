@@ -8,6 +8,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { CONFIG } from './config.js';
 
 export const DOLL_INFO = {
   pobi: {
@@ -64,6 +65,7 @@ const FACE_DECAL = {
 
 const _faceTex = new Map();
 const _customFaceTex = new Map();   // v4: 내 사진(캔버스) 데칼 텍스처 — 있으면 오리지널 얼굴보다 우선
+const _customFaceMeta = new Map();  // v4.2: 내 사진 메타 { edge:[r,g,b], zoom, offY } — 몸통 틴트에 사용
 let _photoReady = false;
 
 /** 실사 얼굴 텍스처 4장을 미리 불러둔다 (실패한 종은 3D 얼굴 그대로 유지) */
@@ -190,49 +192,261 @@ function buildFaceDecal(type, tex, custom = false) {
 //  v4: 내 사진 인형 — 앞면 얼굴 데칼 실시간 교체 API
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** 내 사진(384×512, 3:4 이미지) → 둥근/타원 알파 페더 마스크가 들어간 데칼용 CanvasTexture */
-export function makeCustomFaceTexture(img, type) {
-  const W = 384, H = 512;
+// ─────────────────────────────────────────────────────────────────────────────
+//  v4.2: 내 사진 봉제 얼굴 — 페더 마스크 · 가장자리 색 추출 · 천 질감 · 볼록 음영 · 몸통 틴트
+// ─────────────────────────────────────────────────────────────────────────────
+const FACE_W = 384, FACE_H = 512;
+const DOLL_FABRIC_RGB = { pobi: [247, 249, 252], mungchi: [238, 212, 166], dori: [198, 125, 59], nok: [27, 38, 59] };
+
+/** 처리용 캔버스 — willReadFrequently: true (getImageData 경고 0) */
+function makeProcCanvas(w, h) {
   const c = document.createElement('canvas');
-  c.width = W; c.height = H;
-  const g = c.getContext('2d');
-  const cx = W / 2, cy = H / 2, rx = W * 0.46, ry = H * 0.47;
+  c.width = w; c.height = h;
+  c._ctx = c.getContext('2d', { willReadFrequently: true });
+  return c;
+}
+
+let _plushFabric = null;
+/** v4.2: 미세 봉제 천(벨보아/플리스) 질감 타일 — 시드 고정이라 새로고침해도 같은 결 */
+export function getPlushFabricCanvas() {
+  if (_plushFabric) return _plushFabric;
+  const S = 256;
+  const c = makeProcCanvas(S, S);
+  const g = c._ctx;
+  g.clearRect(0, 0, S, S);
+  let seed = 0x9e3779b9 >>> 0;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  // 짧은 섬유 털 8,000가닥: 밝은 털·어두운 털을 섞어 벨보아 결
+  for (let i = 0; i < 8000; i++) {
+    const x = rnd() * S, y = rnd() * S;
+    const len = 1.5 + rnd() * 4.0, a = rnd() * Math.PI;
+    const light = rnd() > 0.48;
+    const al = 0.05 + rnd() * 0.13;
+    g.strokeStyle = light ? `rgba(255,255,255,${al.toFixed(3)})` : `rgba(0,0,0,${(al * 0.9).toFixed(3)})`;
+    g.lineWidth = 0.8 + rnd() * 0.9;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len); g.stroke();
+  }
+  _plushFabric = c;
+  return c;
+}
+
+/** v4.2: 사진 가장자리(얼굴 타원 테두리)의 평균 색상 — 몸통 자동 틴트의 기준색 */
+export function extractEdgeColor(img) {
+  const iw = img.naturalWidth || img.width || 1, ih = img.naturalHeight || img.height || 1;
+  const c = makeProcCanvas(48, 64);
+  const g = c._ctx;
+  g.drawImage(img, 0, 0, 48, 64);
+  let d;
+  try { d = g.getImageData(0, 0, 48, 64).data; } catch (e) { return [128, 128, 128]; }
+  const cx = 24, cy = 32, rx = 48 * 0.46, ry = 64 * 0.47;
+  let r = 0, gg = 0, b = 0, n = 0;
+  for (let a = 0; a < 360; a += 4) {
+    const rad = a * Math.PI / 180;
+    for (const k of [0.84, 0.90, 0.96]) {
+      const x = Math.round(cx + Math.cos(rad) * rx * k);
+      const y = Math.round(cy + Math.sin(rad) * ry * k);
+      if (x < 0 || y < 0 || x >= 48 || y >= 64) continue;
+      const i = (y * 48 + x) * 4;
+      r += d[i]; gg += d[i + 1]; b += d[i + 2]; n++;
+    }
+  }
+  if (!n) return [128, 128, 128];
+  return [Math.round(r / n), Math.round(gg / n), Math.round(b / n)];
+}
+
+/**
+ * v4.2: 둥근 페더 얼굴을 캔버스에 그린다 (투명 배경).
+ *  opts = { zoom 1~2.2, offY -1~1, edge [r,g,b] }
+ *  ① 확대·위위치 반영해 사진을 타원 안에 그린다
+ *  ② 부드러운 타원 radial feather (0.60 → 1.0 구간)로 외곽을 녹인다
+ *  ③ 가장자리 평균 색으로 외곽을 틴트 블렌드 — 몸통 톤과 어우러지게
+ *  ④ 앞면 얕은 볼록 곡면(위 하이라이트 + 가장자리 음영)
+ *  ⑤ Canvas 미세 봉제 천(벨보아) 질감 오버레이
+ *  ⑥ 봉제 스티치(박음질) 링
+ */
+function drawPlushFace(canvas, img, type, opts = {}) {
+  const W = FACE_W, H = FACE_H;
+  const g = canvas._ctx || (canvas._ctx = canvas.getContext('2d', { willReadFrequently: true }));
+  const C = CONFIG.custom || {};
+  const F = C.feather || { rx: 0.46, ry: 0.47, solid: 0.60 };
+  const zoom = Math.max(C.zoomMin || 1, Math.min(C.zoomMax || 2.2, opts.zoom == null ? 1 : opts.zoom));
+  const offY = Math.max(-1, Math.min(1, opts.offY == null ? 0 : opts.offY));
+  const edge = opts.edge || extractEdgeColor(img);
+  const ec = `${edge[0]},${edge[1]},${edge[2]}`;
+  const cx = W / 2, cy = H / 2, rx = W * F.rx, ry = H * F.ry;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalCompositeOperation = 'source-over';
+  g.globalAlpha = 1;
   g.clearRect(0, 0, W, H);
-  // 1) 둥근(타원) 마스크로 클립해 사진을 붙이고
+
+  // ① 사진 (확대·위아래 위치)
+  const iw = img.naturalWidth || img.width || W, ih = img.naturalHeight || img.height || H;
+  const base = Math.max(W / iw, H / ih);
+  const sc = base * zoom;
+  const dw = iw * sc, dh = ih * sc;
+  const dx = cx - dw / 2;
+  const dy = cy - dh / 2 + offY * H * (C.offYShift || 0.32);
   g.save();
   g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); g.closePath(); g.clip();
-  g.drawImage(img, 0, 0, W, H);
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+  g.drawImage(img, dx, dy, dw, dh);
   g.restore();
-  // 2) 가장자리를 부드럽게 페더 — 봉제 얼굴 패치처럼 보이게
+
+  // ② 넓고 부드러운 타원 페더 마스크
   g.globalCompositeOperation = 'destination-in';
   g.save(); g.translate(cx, cy); g.scale(1, ry / rx);
-  const grd = g.createRadialGradient(0, 0, rx * 0.70, 0, 0, rx);
-  grd.addColorStop(0, 'rgba(0,0,0,1)');
-  grd.addColorStop(0.86, 'rgba(0,0,0,0.96)');
-  grd.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = grd;
-  g.beginPath(); g.arc(0, 0, rx, 0, Math.PI * 2); g.fill();
+  const grd = g.createRadialGradient(0, 0, 0, 0, 0, rx);
+  grd.addColorStop(0.00, 'rgba(0,0,0,1)');
+  grd.addColorStop(F.solid || 0.60, 'rgba(0,0,0,1)');
+  grd.addColorStop(0.72, 'rgba(0,0,0,0.95)');
+  grd.addColorStop(0.82, 'rgba(0,0,0,0.72)');
+  grd.addColorStop(0.91, 'rgba(0,0,0,0.36)');
+  grd.addColorStop(0.97, 'rgba(0,0,0,0.10)');
+  grd.addColorStop(1.00, 'rgba(0,0,0,0)');
+  g.fillStyle = grd; g.beginPath(); g.arc(0, 0, rx, 0, Math.PI * 2); g.fill();
   g.restore();
   g.globalCompositeOperation = 'source-over';
+
+  // ③ 가장자리 평균 색 틴트 블렌드 (source-atop: 기존 픽셀 안에서만)
+  g.globalCompositeOperation = 'source-atop';
+  g.save(); g.translate(cx, cy); g.scale(1, ry / rx);
+  const rg = g.createRadialGradient(0, 0, 0, 0, 0, rx);
+  rg.addColorStop(0.00, `rgba(${ec},0)`);
+  rg.addColorStop(0.52, `rgba(${ec},0)`);
+  rg.addColorStop(0.78, `rgba(${ec},0.30)`);
+  rg.addColorStop(1.00, `rgba(${ec},0.66)`);
+  g.fillStyle = rg; g.beginPath(); g.arc(0, 0, rx, 0, Math.PI * 2); g.fill();
+  g.restore();
+
+  // ④ 앞면 얕은 볼록 곡면(하이라이트 + 가장자리 음영)
+  g.save(); g.translate(cx, cy); g.scale(1, ry / rx);
+  const hl = g.createRadialGradient(-rx * 0.26, -rx * 0.30, rx * 0.04, 0, 0, rx);
+  hl.addColorStop(0.00, 'rgba(255,255,255,0.26)');
+  hl.addColorStop(0.42, 'rgba(255,255,255,0.07)');
+  hl.addColorStop(0.70, 'rgba(0,0,0,0)');
+  hl.addColorStop(0.88, 'rgba(8,6,26,0.20)');
+  hl.addColorStop(1.00, 'rgba(8,6,26,0.42)');
+  g.fillStyle = hl; g.beginPath(); g.arc(0, 0, rx, 0, Math.PI * 2); g.fill();
+  g.restore();
+
+  // ⑤ 미세 봉제 천(벨보아) 질감 오버레이
+  g.save();
+  g.globalAlpha = 0.9;
+  g.fillStyle = g.createPattern(getPlushFabricCanvas(), 'repeat');
+  g.fillRect(0, 0, W, H);
+  g.restore();
+
+  // ⑥ 봉제 스티치(박음질) 링 — 얼굴 패치를 꿰맨 듯한 실밥
+  g.save(); g.translate(cx, cy); g.scale(1, ry / rx);
+  g.strokeStyle = 'rgba(255,255,255,0.36)';
+  g.lineWidth = 2.4;
+  g.setLineDash([6, 4.5]);
+  g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = 2.5;
+  g.beginPath(); g.arc(0, 0, rx * 0.885, 0, Math.PI * 2); g.stroke();
+  g.restore();
+  g.globalCompositeOperation = 'source-over';
+  return canvas;
+}
+
+/** 내 사진(384×512, 3:4 이미지) → 둥근 페더·천질감·볼록 음영·틴트가 들어간 데칼용 CanvasTexture */
+export function makeCustomFaceTexture(img, type, opts = {}) {
+  const c = makeProcCanvas(FACE_W, FACE_H);
+  drawPlushFace(c, img, type, opts);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
   t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
   t.name = 'customFace:' + type;
   t.needsUpdate = true;
+  t.userData = { edge: opts.edge || null, zoom: opts.zoom || 1, offY: opts.offY || 0 };
   return t;
 }
 
+/**
+ * v4.2: 컬렉션 카드·상세 뷰어·획득 모달·포토카드용 '봉제 초상' 캔버스(384×512).
+ *  인형 몸통 색 × 사진 가장자리 색 자동 틴트 배경(벨보아 결) 위에 원형 페더 얼굴 패치를 얹는다.
+ */
+export function makeCustomPortrait(img, type, opts = {}) {
+  const W = FACE_W, H = FACE_H;
+  const C = CONFIG.custom || {};
+  const c = makeProcCanvas(W, H);
+  const g = c._ctx;
+  const edge = opts.edge || extractEdgeColor(img);
+  const baseRgb = DOLL_FABRIC_RGB[type] || [240, 240, 245];
+  const mix = C.portraitMix == null ? 0.72 : C.portraitMix;
+  const bg = baseRgb.map((v, i) => Math.round(v * (1 - mix) + edge[i] * mix));
+  const up = (v, d) => Math.max(0, Math.min(255, v + d));
+  // ① 봉제 몸통 배경
+  const grd = g.createRadialGradient(W * 0.42, H * 0.32, W * 0.05, W / 2, H / 2, H * 0.74);
+  grd.addColorStop(0.00, `rgb(${up(bg[0], 26)},${up(bg[1], 26)},${up(bg[2], 26)})`);
+  grd.addColorStop(0.55, `rgb(${bg[0]},${bg[1]},${bg[2]})`);
+  grd.addColorStop(1.00, `rgb(${up(bg[0], -46)},${up(bg[1], -46)},${up(bg[2], -46)})`);
+  g.fillStyle = grd; g.fillRect(0, 0, W, H);
+  // ② 배경 위 천 질감
+  g.save(); g.globalAlpha = 0.85;
+  g.fillStyle = g.createPattern(getPlushFabricCanvas(), 'repeat');
+  g.fillRect(0, 0, W, H);
+  g.restore();
+  // ③ 원형 페더 얼굴 패치
+  const face = makeProcCanvas(W, H);
+  drawPlushFace(face, img, type, { ...opts, edge });
+  g.save();
+  g.shadowColor = 'rgba(0,0,0,0.38)'; g.shadowBlur = 18; g.shadowOffsetY = 6;
+  g.drawImage(face, 0, 0);
+  g.restore();
+  g.drawImage(face, 0, 0);
+  return c;
+}
+
+/** v4.2: 몸통 천(plush·felt) 재질 자동 틴트 — 사진 가장자리 평균 색과 어우러지게 */
+const _fabricOrig = new Map();   // material.uuid -> 원래 THREE.Color
+function applyDollTint(group, edge) {
+  if (!edge) return;
+  const mix = (CONFIG.custom && CONFIG.custom.tintMix != null) ? CONFIG.custom.tintMix : 0.20;
+  // v4.2: sRGB 공간에서 섞어 눈에 보이는 색조가 사진 가장자리 색 쪽으로 자연스럽게 기운다
+  const er = edge[0] / 255, eg = edge[1] / 255, eb = edge[2] / 255;
+  const o = { r: 0, g: 0, b: 0 };
+  group.traverse((node) => {
+    if (!node.isMesh || !node.material || !node.material.userData || !node.material.userData.fabric) return;
+    const m = node.material;
+    if (!_fabricOrig.has(m.uuid)) _fabricOrig.set(m.uuid, m.color.clone());
+    _fabricOrig.get(m.uuid).getRGB(o, THREE.SRGBColorSpace);
+    m.color.setRGB(o.r + (er - o.r) * mix, o.g + (eg - o.g) * mix, o.b + (eb - o.b) * mix, THREE.SRGBColorSpace);
+  });
+}
+function clearDollTint(group) {
+  group.traverse((o) => {
+    if (!o.isMesh || !o.material || !o.material.userData || !o.material.userData.fabric) return;
+    const m = o.material;
+    const orig = _fabricOrig.get(m.uuid);
+    if (orig) m.color.copy(orig);
+  });
+}
+export function getDollFabricTint(group) {
+  let hex = null;
+  if (group) group.traverse((o) => {
+    if (hex) return;
+    if (o.isMesh && o.material && o.material.userData && o.material.userData.fabric) hex = '#' + o.material.color.getHexString();
+  });
+  return hex;
+}
+
 /** 타입별 내 사진 데칼 텍스처 등록/해제 (null → 오리지널 얼굴로 복원) */
-export function setCustomFaceTexture(type, tex) {
+export function setCustomFaceTexture(type, tex, meta = null) {
   const prev = _customFaceTex.get(type);
   if (prev && prev !== tex) { try { prev.dispose(); } catch (e) { /* ignore */ } }
-  if (tex) _customFaceTex.set(type, tex); else _customFaceTex.delete(type);
+  if (tex) {
+    _customFaceTex.set(type, tex);
+    _customFaceMeta.set(type, meta || tex.userData || null);
+  } else {
+    _customFaceTex.delete(type);
+    _customFaceMeta.delete(type);
+  }
 }
+export function getCustomFaceMeta(type) { return _customFaceMeta.get(type) || null; }
 
 export function hasCustomFace(type) { return _customFaceTex.has(type); }
 export function getActiveFaceTexture(type) { return _customFaceTex.get(type) || _faceTex.get(type) || null; }
-
 function bindDecalTexture(decal, type, tex, custom) {
   const cfg = FACE_DECAL[type];
   const m = decal.material;
@@ -267,6 +481,7 @@ export function applyFaceToDollGroup(group, type) {
       try { decal.geometry.dispose(); decal.material.dispose(); } catch (e) { /* ignore */ }
     }
     if (face3d) face3d.visible = true;
+    clearDollTint(group);
     group.userData.hasPhotoFace = false;
     group.userData.customFace = false;
     return false;
@@ -279,6 +494,9 @@ export function applyFaceToDollGroup(group, type) {
     bindDecalTexture(decal, type, tex, custom);
   }
   if (face3d) face3d.visible = false;
+  // v4.2: 내 사진이면 몸통 천 색을 사진 가장자리 평균색으로 자동 틴트 (복원 시 원래 색)
+  if (custom) { const meta = _customFaceMeta.get(type); applyDollTint(group, meta && meta.edge); }
+  else clearDollTint(group);
   group.userData.hasPhotoFace = true;
   group.userData.customFace = custom;
   return true;
@@ -309,12 +527,16 @@ function cachedMat(key, make) {
   return _mats.get(key);
 }
 function plush(key, color, { sheen = 0.45, sheenColor = '#ffffff', roughness = 0.86, bump = 0.008, ...rest } = {}) {
-  return cachedMat('plush:' + key, () => new THREE.MeshPhysicalMaterial({
-    color, roughness, metalness: 0,
-    sheen, sheenRoughness: 0.72, sheenColor: new THREE.Color(sheenColor),
-    bumpMap: getVelboaBump(), bumpScale: bump,
-    ...rest,
-  }));
+  return cachedMat('plush:' + key, () => {
+    const m = new THREE.MeshPhysicalMaterial({
+      color, roughness, metalness: 0,
+      sheen, sheenRoughness: 0.72, sheenColor: new THREE.Color(sheenColor),
+      bumpMap: getVelboaBump(), bumpScale: bump,
+      ...rest,
+    });
+    m.userData.fabric = true;   // v4.2: 몸통 자동 틴트 대상 (천 재질)
+    return m;
+  });
 }
 function felt(key, color, opts = {}) {
   return cachedMat('felt:' + key, () => new THREE.MeshPhysicalMaterial({
@@ -709,6 +931,8 @@ export function createDollMesh(type) {
       if (face3d) face3d.visible = false;   // 실사 얼굴(또는 v4 내 사진)이 있으면 3D 눈·부리 대신 사진 얼굴을 보여준다
       group.userData.hasPhotoFace = true;
       group.userData.customFace = custom;
+      // v4.2: 부팅 시 이미 내 사진이 있으면 몸통 천도 가장자리 색으로 틴트
+      if (custom) { const meta = _customFaceMeta.get(type); applyDollTint(group, meta && meta.edge); }
     }
   }
   return group;

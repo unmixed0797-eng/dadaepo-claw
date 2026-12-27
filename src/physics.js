@@ -7,6 +7,12 @@
 //  · 집게 3발 개폐                → 관절 각도(열림 66° ↔ 닫힘 14°) 애니메이션
 //  · 파지(그립)                   → PointToPointConstraint + maxForce(악력)
 //  · 성공/실패 판정·확률          → main.js (게임 규칙 계층)
+//
+// v4.2 물리 손맛(인간이 잡는 손맛):
+//  · 조이스틱 가속·제동·관성 + 놓는 순간 케이블 '출렁' kick
+//  · 인형 접촉 순간 반동(bounceY, 0.26s에 정확히 0) + 집게발 파고듦(squeeze)
+//  · 들기 시작 무게 처짐 스프링(sagY, 0.15~0.25s) + 긴장 흔들림
+//  · 캐리 중 인형이 이동 가속 반대쪽으로 기울며 좌우로 출렁(sway)
 
 import * as CANNON from 'cannon-es';
 import { CONFIG } from './config.js';
@@ -58,9 +64,17 @@ export class ClawSim {
       open: 1,              // 1 = 활짝, 0 = 오므림
       targetOpen: 1,
       openSpeed: 1 / CONFIG.claw.openTime,
+      // v4.2 물리 손맛 상태
+      bounceY: 0, bounceT: -1, bounceAmp: 0,   // 접촉 반동(위쪽 +)
+      sagY: 0, sagV: 0, liftT: -1,             // 무게 처짐 스프링(아래쪽 +) · LIFT 경과
+      squeeze: 0, swayPhase: 0,                // 인형 감쌈 정도 0~1 · 캐리 출렁임 위상
     };
     this.grip = null;       // { constraint, doll, maxForce }
     this.contactTick = 0;
+    // v4.2 검수용 통계
+    this.feel = { bounces: 0, lifts: 0, bounceMax: 0, sagMax: 0, ax: 0, az: 0 };
+    this._prevClawVel = new CANNON.Vec3();
+    this._prevInput = { x: 0, z: 0 };   // 조이스틱을 놓는 순간을 감지
 
     this.buildStatics();
   }
@@ -161,11 +175,35 @@ export class ClawSim {
     const c = this.carriage, K = CONFIG.claw;
     const prevVx = c.vx, prevVz = c.vz;
     if (cmd.type === 'input') {
-      const tvx = cmd.x * K.maxSpeed, tvz = cmd.z * K.maxSpeed;
-      c.vx += Math.max(-K.accel * dt, Math.min(K.accel * dt, tvx - c.vx));
-      c.vz += Math.max(-K.accel * dt, Math.min(K.accel * dt, tvz - c.vz));
-      if (Math.abs(cmd.x) < 0.02) c.vx *= Math.exp(-K.inertia * dt);
-      if (Math.abs(cmd.z) < 0.02) c.vz *= Math.exp(-K.inertia * dt);
+      const ix = cmd.x || 0, iz = cmd.z || 0;
+      const tvx = ix * K.maxSpeed, tvz = iz * K.maxSpeed;
+      // v4.2: 같은 방향은 부드러운 가속, 방향 전환은 더 강한 제동, 손을 놓으면 관성으로 미끄러지며 정지
+      const axis = (v, tv, inp) => {
+        if (Math.abs(inp) < 0.02) {
+          let nv = v * Math.exp(-K.inertia * dt);
+          const br = (K.releaseBrake || 0) * dt;
+          nv = nv > 0 ? Math.max(0, nv - br) : Math.min(0, nv + br);
+          return Math.abs(nv) < (K.coastStop || 0.015) ? 0 : nv;
+        }
+        const dv = tv - v;
+        const acc = (v * tv < 0) ? (K.brakeAccel || K.accel) : K.accel;
+        const lim = acc * dt;
+        return v + Math.max(-lim, Math.min(lim, dv));
+      };
+      c.vx = axis(c.vx, tvx, ix);
+      c.vz = axis(c.vz, tvz, iz);
+      // v4.2: 달리다 조이스틱을 놓는 순간 케이블이 '출렁' 하고 진행 방향으로 쏠린다
+      const wasMoving = Math.hypot(this._prevInput.x, this._prevInput.z) > 0.35;
+      const nowIdle = Math.abs(ix) < 0.02 && Math.abs(iz) < 0.02;
+      if (wasMoving && nowIdle) {
+        const sp = Math.hypot(c.vx, c.vz);
+        if (sp > 0.10) {
+          const kick = CONFIG.pendulum.sloshKick || 0;
+          this.cable.omegaX += (c.vx / sp) * kick;
+          this.cable.omegaZ += (c.vz / sp) * kick;
+        }
+      }
+      this._prevInput.x = ix; this._prevInput.z = iz;
     } else if (cmd.type === 'lock') {
       c.vx *= Math.exp(-6 * dt);
       c.vz *= Math.exp(-6 * dt);
@@ -206,6 +244,95 @@ export class ClawSim {
 
   /** 이동 완료 후 진자 위치 재반영 */
   syncClaw() { this._applyClawPosition(); }
+
+  /** v4.2: 화면에 보이는 집게 허브 높이 = 논리 높이 + 접촉 반동(위) − 무게 처짐(아래) */
+  get clawEffY() { const k = this.claw; return k.y + k.bounceY - k.sagY; }
+
+  // ── v4.2: 접촉 반동 · 무게 처짐 · 감쌈(파고듦) ───────────────────
+  /** 인형에 닿는 순간 집게가 살짝 튀는 반동 — bounceTime(0.26s) 뒤 정확히 0 */
+  startBounce(onContact = true) {
+    const k = this.claw, K = CONFIG.claw;
+    if (!onContact) { k.bounceT = -1; k.bounceY = 0; return; }
+    k.bounceT = 0; k.bounceY = 0; k.bounceAmp = K.bounceAmp || 0.034;
+    this.feel.bounces++; this.feel.bounceMax = 0;
+  }
+
+  /** 들어 올리기 시작 — 무게 처짐 스프링(초기 하강 속도)과 출렁임 위상을 리셋 */
+  startLiftWeight() {
+    const k = this.claw, K = CONFIG.claw;
+    const w = K.liftSagFreq || 13, c = K.liftSagDamp || 10;
+    const wd = Math.sqrt(Math.max(1, w * w - (c * c) / 4));
+    k.liftT = 0;
+    k.sagY = 0; k.sagV = (K.liftSag || 0.02) * wd;
+    k.swayPhase = 0;    // sin(0)=0 — 출렁임이 제로에서 자연스럽게 시작
+    this.feel.lifts++; this.feel.sagMax = 0;
+  }
+
+  /** 매 고정 스텝마다 — 반동·처짐 스프링·감쌈을 갱신 */
+  updateFeel(dt) {
+    const k = this.claw, K = CONFIG.claw;
+    // 1) 접촉 반동 (위로 솟았다가 정확히 0으로 복귀)
+    if (k.bounceT >= 0) {
+      k.bounceT += dt;
+      const u = k.bounceT / (K.bounceTime || 0.26);
+      if (u >= 1) { k.bounceT = -1; k.bounceY = 0; }
+      else {
+        const s = Math.max(0, Math.sin(Math.PI * u));
+        k.bounceY = k.bounceAmp * Math.pow(s, 0.85) * (1 - 0.25 * u);
+      }
+      if (k.bounceY > this.feel.bounceMax) this.feel.bounceMax = +k.bounceY.toFixed(4);
+    }
+    // 2) 무게 처짐 스프링 (LIFT 시작 후 약 0.6s 동안, 처짐은 0.15~0.25s 사이 최대)
+    if (k.liftT >= 0) {
+      if (k.liftT < 0.6) {
+        k.liftT += dt;
+        const w = K.liftSagFreq || 13, c = K.liftSagDamp || 10;
+        const acc = -w * w * k.sagY - c * k.sagV;
+        k.sagV += acc * dt;
+        k.sagY += k.sagV * dt;
+        if (k.sagY > this.feel.sagMax) this.feel.sagMax = +k.sagY.toFixed(4);
+        if (k.liftT >= 0.6) { k.sagY = 0; k.sagV = 0; }
+      } else { k.liftT = -1; k.sagY = 0; k.sagV = 0; }
+    }
+    // 3) 감쌈(집게발이 인형 양옆을 파고드는 정도) 0~1 — 그립이 있으면 1, 열면 0
+    const want = this.grip ? 1 : (k.targetOpen < 0.8 ? 0.8 : 0);
+    const rate = want > k.squeeze ? dt / (K.digTime || 0.16) : dt / 0.14;
+    k.squeeze = want > k.squeeze ? Math.min(want, k.squeeze + rate) : Math.max(want, k.squeeze - rate);
+  }
+
+  /** v4.2: 캐리 중 인형의 기울기·출렁임 — 잡은 인형에 이동 가속 반대쪽 힘 + 주기적 미세 힘 */
+  _applyCarryFeel(dt) {
+    const cb = this.clawBody, k = this.claw, K = CONFIG.claw;
+    const ax = Math.max(-6, Math.min(6, (cb.velocity.x - this._prevClawVel.x) / dt));
+    const az = Math.max(-6, Math.min(6, (cb.velocity.z - this._prevClawVel.z) / dt));
+    this._prevClawVel.set(cb.velocity.x, 0, cb.velocity.z);
+    this.feel.ax = +ax.toFixed(3); this.feel.az = +az.toFixed(3);
+    const g = this.grip;
+    if (!g || !g.doll || !g.doll.body) return;
+    const b = g.doll.body, m = b.mass;
+    if (k.targetOpen >= 0.95) {
+      // 출구 위에서 집게를 열면 흔들림이 빠르게 잠잠해지도록 감쇠 (수거 안정성)
+      b.velocity.x *= Math.exp(-9 * dt);
+      b.velocity.z *= Math.exp(-9 * dt);
+      return;
+    }
+    const ramp = k.liftT >= 0 ? Math.max(0, Math.min(1, k.liftT / 0.16)) : 1;   // 들기 시작하며 서서히
+    k.swayPhase += dt * Math.PI * 2 * (K.swayFreq || 1.7);
+    const sa = (K.swayAccel || 1.05) * ramp;
+    // 가속도 반대쪽 기울기 — 가속도는 ±2.4 m/s² 로 제한 (급정지 때만 살짝 더 기운다)
+    const lim = (K.swayAccelMax || 2.4);
+    const axc = Math.max(-lim, Math.min(lim, ax)), azc = Math.max(-lim, Math.min(lim, az));
+    const fx = -m * axc * (K.swayGain || 1.5) + Math.sin(k.swayPhase) * m * sa;
+    const fz = -m * azc * (K.swayGain || 1.5) + Math.cos(k.swayPhase * 0.85 + 0.6) * m * sa * 0.8;
+    b.applyForce(new CANNON.Vec3(fx, 0, fz));
+    // v4.2: 캐리 중 인형의 기울기 흔들림을 감쇠 — 공진으로 갈수록 커지지 않게 (살짝 기울며 흔들리는 정도)
+    const kd = K.carrySpinDamp || 0;
+    if (kd > 0) {
+      const I = 0.4 * m * g.doll.radius * g.doll.radius;
+      b.torque.x -= b.angularVelocity.x * I * kd;
+      b.torque.z -= b.angularVelocity.z * I * kd;
+    }
+  }
 
   // ── 케이블 진자 스윙 ─────────────────────────────────────────
   /** swirl: 조이스틱을 빙빙 돌릴 때의 각속도(0~1) → 스윙 가속 보너스 */
@@ -269,6 +396,9 @@ export class ClawSim {
     const r = doll.radius;
     const body = doll.body;
     body.wakeUp();
+    body.allowSleep = false;   // v4.2: 쥐고 있는 동안은 잠들지 않게 (기울기·출렁임 힘이 계속 먹도록)
+    this._prevClawVel.set(this.clawBody.velocity.x, 0, this.clawBody.velocity.z);
+    this.claw.swayPhase = 0;
     // 인형 '머리 위쪽'을 잡는 것처럼 → 진자처럼 흔들리는 연출
     const localAnchor = new CANNON.Vec3(0, r * 0.55, 0);
     const worldAnchor = body.pointToWorldFrame(localAnchor);
@@ -294,6 +424,7 @@ export class ClawSim {
     const g = this.grip;
     this.world.removeConstraint(g.constraint);
     g.doll.held = false;
+    try { g.doll.body.allowSleep = true; g.doll.body.wakeUp(); } catch (e) { /* ignore */ }
     this.grip = null;
     return g.doll;
   }
@@ -301,11 +432,32 @@ export class ClawSim {
   // ── 고정 스텝 ────────────────────────────────────────────────
   step(dt) {
     // 키네마틱 집게 본체: 속도를 주어 목표 위치로 이동시킨다
+    // (v4.2: 보이는 높이 = 논리 높이 + 반동 − 처짐 → 인형도 처짐·반동을 함께 탄다)
     const cb = this.clawBody, k = this.claw;
     if (cb.sleepState !== 0) cb.wakeUp();
-    cb.velocity.set((k.x - cb.position.x) / dt, (k.y - cb.position.y) / dt, (k.z - cb.position.z) / dt);
+    const effY = k.y + k.bounceY - k.sagY;
+    cb.velocity.set((k.x - cb.position.x) / dt, (effY - cb.position.y) / dt, (k.z - cb.position.z) / dt);
+    this._applyCarryFeel(dt);
     this.world.step(dt);
     this.contactTick++;
+  }
+
+  /** v4.2: 검수·디버그용 손맛 상태 */
+  feelSnapshot() {
+    const k = this.claw;
+    let heldTilt = 0, tiltX = 0, tiltZ = 0;
+    if (this.grip && this.grip.doll) {
+      const q = this.grip.doll.body.quaternion;
+      const up = q.vmult(new CANNON.Vec3(0, 1, 0));
+      heldTilt = +(Math.acos(Math.max(-1, Math.min(1, up.y))) * 180 / Math.PI).toFixed(1);
+      tiltX = +up.x.toFixed(3); tiltZ = +up.z.toFixed(3);
+    }
+    return {
+      bounceY: +k.bounceY.toFixed(4), sagY: +k.sagY.toFixed(4), liftT: +k.liftT.toFixed(3),
+      squeeze: +k.squeeze.toFixed(3), swayPhase: +k.swayPhase.toFixed(2),
+      bounces: this.feel.bounces, lifts: this.feel.lifts, bounceMax: this.feel.bounceMax, sagMax: this.feel.sagMax,
+      heldTilt, tiltX, tiltZ,
+    };
   }
 
   /** 모든 인형의 현재 위치(디버그/테스트용) */

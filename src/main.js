@@ -10,8 +10,8 @@ import * as THREE from 'three';
 import { CONFIG } from './config.js';
 import { createStage } from './scene.js';
 import { ClawSim } from './physics.js';
-import { createDollMesh, createRaritySparkles, DOLL_INFO, DOLL_ORDER, DOLL_PHOTO, preloadDollPhotos, setCustomFaceTexture, makeCustomFaceTexture, applyFaceToDollGroup } from './dolls.js';
-import { initCustomStore, getCustom, getCustomState, setCustomPhoto, setCustomName, clearCustom, clearAllCustom, countCustomStored, processImageFile, loadImage, isCustomPhoto, CUSTOM_TYPES } from './custom.js';
+import { createDollMesh, createRaritySparkles, DOLL_INFO, DOLL_ORDER, DOLL_PHOTO, preloadDollPhotos, setCustomFaceTexture, makeCustomFaceTexture, makeCustomPortrait, extractEdgeColor, applyFaceToDollGroup, getDollFabricTint } from './dolls.js';
+import { initCustomStore, getCustom, getCustomState, setCustomPhoto, setCustomName, setCustomAdjust, clearCustom, clearAllCustom, countCustomStored, processImageFile, loadImage, isCustomPhoto, CUSTOM_TYPES } from './custom.js';
 
 const CH = CONFIG.chute;
 const K = CONFIG.claw;
@@ -262,7 +262,11 @@ function showToast(text, kind = 'info', ms = 1500) {
 // ─────────────────────────────────────────────────────────────────────────────
 //  v4: 내 사진 인형 — 표시 이름/사진 해석 (컬렉션·상세·결과 모달·포토카드 공용)
 // ─────────────────────────────────────────────────────────────────────────────
-const customImgs = {};      // type -> HTMLImageElement (내 사진, 포토카드 캔버스용)
+const customImgs = {};      // type -> HTMLImageElement (v4.2: 포토카드용 '봉제 초상' 이미지)
+const customRawImgs = {};   // v4.2: type -> 원본(384×512) 사진 HTMLImageElement — 확대/위치 재가공용
+const customPortraits = {}; // v4.2: type -> data:image/jpeg 봉제 초상 (컬렉션·상세·결과 모달·포토카드)
+const customEdge = {};      // v4.2: type -> [r,g,b] 사진 가장자리 평균 색
+const customView = {};      // v4.2: type -> { zoom, offY }
 function displayName(type) {
   const r = getCustom(type);
   return (r && r.name) || DOLL_INFO[type].name;
@@ -273,7 +277,7 @@ function displayShort(type) {
 }
 function displayPhoto(type) {
   const r = getCustom(type);
-  return (r && r.dataUrl) || DOLL_PHOTO[type];
+  return (r && (customPortraits[type] || r.dataUrl)) || DOLL_PHOTO[type];
 }
 function isCustomType(type) { return isCustomPhoto(type); }
 function escHtml(s) {
@@ -616,19 +620,25 @@ function hasGrabCandidate() {
 
 function enterGrab() {
   G.state = 'GRAB'; G.stateT = 0;
-  sim.setClawOpen(hasGrabCandidate() ? CONFIG.claw.gripOpen : 0);
+  const cand = hasGrabCandidate();
+  sim.setClawOpen(cand ? CONFIG.claw.gripOpen : 0);
+  sim.startBounce(cand);      // v4.2: 인형에 닿는 순간 집게가 살짝 튀는 반동(0.26s)
   sfx('grab');
 }
 
 function enterLift() {
   G.state = 'LIFT'; G.stateT = 0;
   const a = G.attempt;
-  if (a && a.resolved && sim.grip) sfx('lift');
+  if (a && a.resolved && sim.grip) {
+    sfx('lift');
+    sim.startLiftWeight();    // v4.2: 무게 처짐 스프링(0.15~0.25s·긴장 흔들림) 시작
+  }
 }
 
 function enterSwing() {
   G.state = 'SWING_TO_CHUTE'; G.stateT = 0;
   G.swingPhase = 'travel'; G.swingPhaseT = 0; G.released = false; G.droppedDoll = null;
+  sim.claw.sagY = 0; sim.claw.sagV = 0;   // v4.2: 상단 도착 — 처짐은 다 끝났다
   const a = G.attempt;
   if (a && a.resolved && !a.success && !a.doubleCatch && a.slipPhase === 'swing' && !a.slipped) {
     a.slipDelay = 0.06 + Math.random() * 0.2;
@@ -1144,16 +1154,36 @@ function ensureAudio() { try { Sound.ensure(); } catch (e) { /* ignore */ } }
 let customBusy = false;
 function setCustomToast(text) { if (els.customToast) els.customToast.textContent = text || ''; }
 
-/** dataURL → 이미지 로드 → 둥근 마스크 데칼 CanvasTexture 등록 → 포토카드용 이미지 캐시 */
-async function prepareCustomVisual(type, dataUrl) {
+/** dataURL → 이미지 로드 → v4.2: 페더·천질감·틴트 데칼 CanvasTexture + 봉제 초상(portrait) 등록 → 포토카드용 이미지 캐시 */
+async function prepareCustomVisual(type, dataUrl, opts = null) {
   const img = await loadImage(dataUrl);
-  customImgs[type] = img;
-  const tex = makeCustomFaceTexture(img, type);
-  setCustomFaceTexture(type, tex);
+  customRawImgs[type] = img;
+  customEdge[type] = extractEdgeColor(img);
+  const zoom = opts && opts.zoom != null ? opts.zoom : 1;
+  const offY = opts && opts.offY != null ? opts.offY : 0;
+  await applyCustomVisual(type, img, { zoom, offY });
   return img;
+}
+
+/** v4.2: 원본 이미지 + { zoom, offY } → 3D 데칼 텍스처·봉제 초상(dataURL)·이미지 캐시를 만든다 (동기부 동기) */
+async function applyCustomVisual(type, img, view) {
+  const zoom = Math.max(CONFIG.custom.zoomMin, Math.min(CONFIG.custom.zoomMax, view.zoom == null ? 1 : view.zoom));
+  const offY = Math.max(-1, Math.min(1, view.offY == null ? 0 : view.offY));
+  customView[type] = { zoom, offY };
+  const edge = customEdge[type] || (customEdge[type] = extractEdgeColor(img));
+  const tex = makeCustomFaceTexture(img, type, { zoom, offY, edge });
+  setCustomFaceTexture(type, tex, { edge, zoom, offY });
+  const portrait = makeCustomPortrait(img, type, { zoom, offY, edge });
+  customPortraits[type] = portrait.toDataURL('image/jpeg', 0.9);
+  try { customImgs[type] = await loadImage(customPortraits[type]); }
+  catch (e) { delete customImgs[type]; }
 }
 function restoreCustomVisual(type) {
   delete customImgs[type];
+  delete customRawImgs[type];
+  delete customPortraits[type];
+  delete customEdge[type];
+  delete customView[type];
   setCustomFaceTexture(type, null);
   refreshDollFace(type);
 }
@@ -1175,15 +1205,30 @@ function refreshCustomViews(type) {
 
 function renderCustomModal() {
   if (!els.customGrid) return;
+  const zMin = CONFIG.custom.zoomMin, zMax = CONFIG.custom.zoomMax, zStep = CONFIG.custom.zoomStep;
+  const oMin = CONFIG.custom.offYMin, oMax = CONFIG.custom.offYMax, oStep = CONFIG.custom.offYStep;
   els.customGrid.innerHTML = DOLL_ORDER.map((t) => {
     const info = DOLL_INFO[t];
     const rec = getCustom(t);
     const cust = !!(rec && rec.dataUrl);
     const named = !!(rec && rec.name);
     const name = displayName(t);
+    const zoom = (rec && rec.zoom != null) ? rec.zoom : 1;
+    const offY = (rec && rec.offY != null) ? rec.offY : 0;
+    const zoomTxt = Number(zoom).toFixed(2) + '×';
+    const offTxt = Math.abs(offY) < 0.005 ? '가운데' : (offY > 0 ? '아래 ' : '위 ') + Math.round(Math.abs(offY) * 100) + '%';
+    // v4.2: 사진이 적용된 인형에는 확대·위·아래 위치 슬라이더 2개
+    const adjust = cust ? `<div class="custom-adjust" data-doll="${t}">
+        <label class="custom-sld-row"><span class="custom-sld-name">확대</span>
+          <input type="range" class="custom-sld custom-zoom" data-doll="${t}" min="${zMin}" max="${zMax}" step="${zStep}" value="${zoom}" aria-label="${escHtml(info.short)} 사진 확대">
+          <output class="custom-sld-val" data-for="zoom">${zoomTxt}</output></label>
+        <label class="custom-sld-row"><span class="custom-sld-name">위·아래 위치</span>
+          <input type="range" class="custom-sld custom-offy" data-doll="${t}" min="${oMin}" max="${oMax}" step="${oStep}" value="${offY}" aria-label="${escHtml(info.short)} 사진 위·아래 위치">
+          <output class="custom-sld-val" data-for="offy">${offTxt}</output></label>
+      </div>` : '';
     return `<div class="custom-card rank-${info.rankKey} ${cust ? 'is-custom' : ''}" data-doll="${t}" data-custom="${cust ? '1' : '0'}">
       <div class="custom-preview">
-        <img class="custom-photo" src="${displayPhoto(t)}" alt="${escHtml(name)}" draggable="false">
+        <img class="custom-photo" data-doll="${t}" src="${displayPhoto(t)}" alt="${escHtml(name)}" draggable="false">
         <span class="custom-flag ${cust ? 'on' : ''}">${cust ? '📷 내 사진' : '오리지널'}</span>
         <span class="doll-rank doll-rank-badge">${info.rank} ${info.badge}</span>
       </div>
@@ -1191,12 +1236,71 @@ function renderCustomModal() {
         <span>${cust ? '📷 사진 바꾸기' : '📷 사진 넣기'}</span>
         <input type="file" accept="image/*" class="custom-file" id="customFile_${t}" data-doll="${t}" aria-label="${escHtml(info.short)} 사진 선택">
       </label>
+      ${adjust}
       <input type="text" class="custom-name" id="customName_${t}" data-doll="${t}" maxlength="${(CONFIG.custom && CONFIG.custom.nameMax) || 14}" value="${escHtml(name)}" placeholder="이름" aria-label="${escHtml(info.short)} 이름">
       <button type="button" class="ghost-btn custom-restore" data-doll="${t}" ${(cust || named) ? '' : 'disabled'}>↩ 원래대로</button>
     </div>`;
   }).join('');
   const anyCustom = DOLL_ORDER.some((t) => { const r = getCustom(t); return !!(r && (r.dataUrl || r.name)); });
   if (els.btnCustomRestoreAll) els.btnCustomRestoreAll.disabled = !anyCustom;
+}
+
+/** v4.2: 모달을 다시 그리지 않고 해당 카드의 미리보기·슬라이더 값만 갱신 (슬라이더 드래그 끊김 방지) */
+function updateCustomCardPreview(type) {
+  if (!els.customGrid) return;
+  const card = els.customGrid.querySelector(`.custom-card[data-doll="${type}"]`);
+  if (!card) return;
+  const img = card.querySelector('.custom-photo');
+  if (img) img.src = displayPhoto(type);
+  const v = customView[type] || { zoom: 1, offY: 0 };
+  const zv = card.querySelector('output[data-for="zoom"]');
+  const ov = card.querySelector('output[data-for="offy"]');
+  if (zv) zv.textContent = Number(v.zoom).toFixed(2) + '×';
+  if (ov) ov.textContent = Math.abs(v.offY) < 0.005 ? '가운데' : (v.offY > 0 ? '아래 ' : '위 ') + Math.round(Math.abs(v.offY) * 100) + '%';
+}
+
+/** v4.2: 확대·위·아래 위치 적용 — 3D 데칼·초상·카드·상세·결과 모달 즉시 갱신, persist면 저장 */
+function applyCustomAdjustNow(type, patch, persist = false) {
+  const img = customRawImgs[type];
+  if (!img || !isCustomPhoto(type)) return;
+  const cur = customView[type] || { zoom: 1, offY: 0 };
+  const next = {
+    zoom: patch.zoom != null ? patch.zoom : cur.zoom,
+    offY: patch.offY != null ? patch.offY : cur.offY,
+  };
+  customView[type] = next;
+  customEdge[type] = customEdge[type] || extractEdgeColor(img);
+  const edge = customEdge[type];
+  const tex = makeCustomFaceTexture(img, type, { ...next, edge });
+  setCustomFaceTexture(type, tex, { ...next, edge });
+  const portrait = makeCustomPortrait(img, type, { ...next, edge });
+  customPortraits[type] = portrait.toDataURL('image/jpeg', 0.9);
+  const pimg = new Image();
+  pimg.onload = () => { customImgs[type] = pimg; };
+  pimg.src = customPortraits[type];
+  refreshDollFace(type);
+  updateCustomCardPreview(type);
+  if (!els.bookModal.classList.contains('hidden')) renderBook();
+  if (G.detailOpen && G.detailType === type) openDetail(type);
+  if (G.attempt && G.attempt.won && G.attempt.type === type && els.banner.classList.contains('show')) {
+    els.bannerImg.src = customPortraits[type];
+  }
+  if (persist) { setCustomAdjust(type, next).catch(() => {}); }
+}
+const adjustQueue = new Map();
+let adjustFrame = 0;
+function queueCustomAdjust(type, patch, persist = false) {
+  const q = adjustQueue.get(type) || { patch: {}, persist: false };
+  Object.assign(q.patch, patch);
+  if (persist) q.persist = true;
+  adjustQueue.set(type, q);
+  if (adjustFrame) return;
+  adjustFrame = requestAnimationFrame(() => {
+    adjustFrame = 0;
+    const items = Array.from(adjustQueue.entries());
+    adjustQueue.clear();
+    for (const [t, q2] of items) applyCustomAdjustNow(t, q2.patch, q2.persist);
+  });
 }
 
 async function handleCustomFile(type, file) {
@@ -1206,10 +1310,10 @@ async function handleCustomFile(type, file) {
   try {
     const { dataUrl, width, height } = await processImageFile(file);
     const rec = await setCustomPhoto(type, dataUrl);
-    await prepareCustomVisual(type, rec.dataUrl);
+    await prepareCustomVisual(type, rec.dataUrl, { zoom: rec.zoom, offY: rec.offY });
     refreshDollFace(type);
     refreshCustomViews(type);
-    setCustomToast(`✅ ${displayShort(type)}의 얼굴을 내 사진으로 바꿨어요! (${width}×${height} JPEG · 이 기기에만 저장)`);
+    setCustomToast(`✅ ${displayShort(type)}의 얼굴을 내 사진으로 바꿨어요! (${width}×${height} JPEG · 봉제 페더·천질감 적용 · 이 기기에만 저장)`);
     showToast(`📷 ${displayShort(type)}에 내 사진을 씌웠어요!`, 'good', 1500);
     vibrate(30); screenShake(0.01, 0.14, 'custom'); sfx('win');
   } catch (e) {
@@ -1239,6 +1343,10 @@ async function handleCustomRestoreAll() {
   const left = await clearAllCustom();
   for (const t of DOLL_ORDER) {
     delete customImgs[t];
+    delete customRawImgs[t];
+    delete customPortraits[t];
+    delete customEdge[t];
+    delete customView[t];
     setCustomFaceTexture(t, null);
     refreshDollFace(t);
   }
@@ -1337,7 +1445,20 @@ try {
       if (file) handleCustomFile(doll, file);
     } else if (t.classList.contains('custom-name')) {
       handleCustomName(t.dataset.doll, t.value);
+    } else if (t.classList.contains('custom-zoom')) {
+      // v4.2: 확대 슬라이더 — 손을 떼면(change) 저장
+      queueCustomAdjust(t.dataset.doll, { zoom: Number(t.value) }, true);
+    } else if (t.classList.contains('custom-offy')) {
+      // v4.2: 위·아래 위치 슬라이더
+      queueCustomAdjust(t.dataset.doll, { offY: Number(t.value) }, true);
     }
+  });
+  // v4.2: 슬라이더를 움직이는 동안(input) 실시간 미리보기
+  els.customGrid.addEventListener('input', (e) => {
+    const t = e.target;
+    if (!t || !t.classList) return;
+    if (t.classList.contains('custom-zoom')) queueCustomAdjust(t.dataset.doll, { zoom: Number(t.value) }, false);
+    else if (t.classList.contains('custom-offy')) queueCustomAdjust(t.dataset.doll, { offY: Number(t.value) }, false);
   });
   els.customGrid.addEventListener('click', (e) => {
     const b = e.target && e.target.closest ? e.target.closest('.custom-restore') : null;
@@ -1444,6 +1565,7 @@ window.addEventListener('blur', () => { keys.clear(); joyEnd(); });
 // ─────────────────────────────────────────────────────────────────────────────
 function stepGame(H) {
   G.clock += H; G.stateT += H;
+  sim.updateFeel(H);          // v4.2: 반동·무게 처짐·감쌈 갱신
   const input = readInput();
   const a = G.attempt;
 
@@ -1475,7 +1597,9 @@ function stepGame(H) {
     }
     case 'LIFT': {
       sim.updateCarriage(H, { type: 'lock' });
-      sim.moveClawY(H, K.hoverY, K.liftSpeed);
+      // v4.2: 무게감 — 처음 liftEaseTime(0.22s) 동안 서서히 가속하며 인형을 들어 올린다
+      const liftK = Math.min(1, 0.22 + 0.78 * Math.min(1, G.stateT / K.liftEaseTime));
+      sim.moveClawY(H, K.hoverY, K.liftSpeed * liftK);
       sim.updatePendulum(H, CONFIG.pendulum.dampingCarry);
       sim.updateClawOpen(H);
       if (a && a.resolved) updateTimingWindow();
@@ -1583,7 +1707,7 @@ function computeLeanInfo() {
 let lastVisualClock = 0;
 function updateVisuals(dt) {
   computeLeanInfo();
-  stage.syncClaw(sim.claw);
+  stage.syncClaw(sim.claw, G.clock);
   stage.update(dt, sim.claw, G.clock);
   updateLiveHud();
   lastVisualClock = G.clock;
@@ -1639,7 +1763,7 @@ async function boot() {
     for (const t of DOLL_ORDER) {
       const rec = getCustom(t);
       if (rec && rec.dataUrl) {
-        try { await prepareCustomVisual(t, rec.dataUrl); } catch (e) { console.warn('[t010] custom photo restore', t, e && e.message); }
+        try { await prepareCustomVisual(t, rec.dataUrl, { zoom: rec.zoom, offY: rec.offY }); } catch (e) { console.warn('[t010] custom photo restore', t, e && e.message); }
       }
     }
   } catch (e) { console.warn('[t010] custom store init', e && e.message); }
@@ -1698,6 +1822,7 @@ window.__t010 = {
       swing: { phase: G.swingPhase, t: +G.swingPhaseT.toFixed(2), released: G.released, dropped: G.droppedDoll ? G.droppedDoll.id : null,
                droppedPos: G.droppedDoll ? [+G.droppedDoll.body.position.x.toFixed(3), +G.droppedDoll.body.position.y.toFixed(3), +G.droppedDoll.body.position.z.toFixed(3)] : null },
       dropInfo: G.dropInfo, attachInfo: G.attachInfo,
+      feel: sim.feelSnapshot(),
       dollList: sim.snapshotDolls(),
       timingOpen, banner: els.banner.classList.contains('show') ? els.banner.querySelector('.banner-title').textContent : null,
       aimHint: els.aimHint.textContent, statLine: els.statLine.textContent,
@@ -1810,10 +1935,67 @@ window.__t010 = {
       }])),
       decals,
       customImgs: Object.keys(customImgs),
+      // v4.2: 봉제 얼굴 조정 상태
+      views: Object.fromEntries(DOLL_ORDER.map((t) => [t, customView[t] ? { zoom: +customView[t].zoom.toFixed(2), offY: +customView[t].offY.toFixed(2) } : null])),
+      portraits: Object.fromEntries(DOLL_ORDER.map((t) => [t, customPortraits[t] ? { head: customPortraits[t].slice(0, 22), len: customPortraits[t].length } : null])),
+      edgeColor: Object.fromEntries(DOLL_ORDER.map((t) => [t, customEdge[t] ? ('#' + customEdge[t].map((v) => v.toString(16).padStart(2, '0')).join('')) : null])),
+      fabricTint: Object.fromEntries(DOLL_ORDER.map((t) => [t, (() => { const d = sim.dolls.find((x) => x.type === t && x.mesh && x.mesh.group); return d ? getDollFabricTint(d.mesh.group) : null; })()])),
       modalOpen: !!(els.customModal && !els.customModal.classList.contains('hidden')),
       savePreviewOpen: !!(els.saveModal && !els.saveModal.classList.contains('hidden')),
       bannerImgHead: (els.bannerImg && els.bannerImg.src || '').slice(0, 30),
       bannerTitle: els.banner.querySelector('.banner-title') ? els.banner.querySelector('.banner-title').textContent : null,
+    };
+  },
+  /** v4.2: 3D 데칼 텍스처 캔버스 픽셀 통계 — 페더 마스크 (모서리 alpha 0 · 중심 255 · 테두리 중간값) */
+  customTextureStats(type) {
+    const rec = sim.dolls.find((d) => d.type === type && d.mesh && d.mesh.group);
+    const dec = rec ? rec.mesh.group.getObjectByName('faceDecal:' + type) : null;
+    const tex = dec && dec.material && dec.material.map;
+    if (!tex || !tex.image || typeof tex.image.getContext !== 'function') return null;
+    const c = tex.image, W = c.width, H = c.height;
+    const g = c.getContext('2d');
+    const d = g.getImageData(0, 0, W, H).data;
+    const A = (x, y) => d[(Math.round(y) * W + Math.round(x)) * 4 + 3];
+    const cx = W / 2, cy = H / 2, rx = W * 0.46, ry = H * 0.47;
+    let rimA = 0, rimN = 0, solidA = 0, solidN = 0;
+    const sampleA = (k) => {
+      let s = 0, n = 0;
+      for (let a = 0; a < 90; a++) {
+        const rad = a / 90 * Math.PI * 2;
+        const x = cx + Math.cos(rad) * rx * k, y = cy + Math.sin(rad) * ry * k;
+        s += A(x, y); n++;
+      }
+      return Math.round(s / n);
+    };
+    // 천 질감·질감 분산: 중심 64×64 패치 휘도 표준편차 (0이면 텍스처 없음)
+    let s = 0, s2 = 0, n = 0;
+    for (let y = cy - 32; y < cy + 32; y++) for (let x = cx - 32; x < cx + 32; x++) {
+      const i = (y * W + x) * 4;
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      s += lum; s2 += lum * lum; n++;
+    }
+    const mean = s / n;
+    const std = Math.sqrt(Math.max(0, s2 / n - mean * mean));
+    // v4.2 볼록 곡면 음영: 타원 위쪽 왼쪽(하이라이트) vs 아래 오른쪽(음영) 휘도 — 같은 반경 0.78
+    const lumAt = (x, y) => {
+      const i = (Math.round(y) * W + Math.round(x)) * 4;
+      return 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    };
+    const ringLum = (k, deg) => {
+      const rad = deg * Math.PI / 180;
+      let sum = 0;
+      for (const dk of [-0.03, 0, 0.03]) {
+        sum += lumAt(cx + Math.cos(rad) * rx * (k + dk), cy + Math.sin(rad) * ry * (k + dk));
+      }
+      return Math.round(sum / 3);
+    };
+    const lumaUL = ringLum(0.78, 225), lumaLR = ringLum(0.78, 45);
+    return {
+      w: W, h: H, name: tex.name,
+      cornerA: [A(2, 2), A(W - 3, 2), A(2, H - 3), A(W - 3, H - 3)],
+      centerA: A(cx, cy), solidA: sampleA(0.5), midA: sampleA(0.82), rimA: sampleA(0.94), edgeRingA: sampleA(1.0),
+      lumStd: +std.toFixed(2), lumaUL, lumaLR, hasCanvas: true,
+      zoom: tex.userData && tex.userData.zoom, offY: tex.userData && tex.userData.offY,
     };
   },
   screenShakeLog() { return screenShakeLog.slice(); },

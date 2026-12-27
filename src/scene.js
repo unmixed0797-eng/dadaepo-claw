@@ -774,16 +774,21 @@ export function createStage(canvas) {
   const _cT = new THREE.Vector3(), _cB = new THREE.Vector3(), _cDir = new THREE.Vector3();
   const _q = new THREE.Quaternion();
 
-  /** 집게·캐리지·케이블 비주얼 동기화. claw = {x,y,z,open} */
-  function syncClaw(claw) {
+  /**
+   * 집게·캐리지·케이블 비주얼 동기화. claw = {x,y,z,open}
+   * v4.2: claw.bounceY(접촉 반동, 위+) · claw.sagY(무게 처짐, 아래+) · claw.squeeze(감쌈 0~1) 반영
+   */
+  function syncClaw(claw, time = 0) {
     const pivotY = C.pivotY;                                  // v3: 2.845 하드코딩 → config (1.50)
     const S = CONFIG.claw.scale || 1;                         // v3: 케이블 하단 앵커도 허브 확대 배율만큼 내려온다
+    const bounce = claw.bounceY || 0, sag = claw.sagY || 0;
+    const ey = claw.y + bounce - sag;                         // v4.2: 반동(위) · 처짐(아래)
     bridge.position.z = claw.z;
     carriage.position.set(claw.x, C.railY - 0.085, claw.z);
-    clawVis.group.position.set(claw.x, claw.y, claw.z);
+    clawVis.group.position.set(claw.x, ey, claw.z);
 
     _cT.set(claw.x, pivotY, claw.z);
-    _cB.set(claw.x, claw.y + 0.105 * S, claw.z);
+    _cB.set(claw.x, ey + 0.105 * S, claw.z);
     _cDir.copy(_cT).sub(_cB);
     const len = Math.max(0.08, _cDir.length());
     cable.position.copy(_cB).addScaledVector(_cDir, 0.5);
@@ -795,7 +800,14 @@ export function createStage(canvas) {
     // 집게 다리 각도
     const K = CONFIG.claw;
     const ang = K.closeAngle + (K.openAngle - K.closeAngle) * claw.open;
-    for (const f of clawVis.fingers) f.upper.rotation.x = -ang;
+    const sq = Math.max(0, Math.min(1, claw.squeeze || 0));
+    for (let i = 0; i < clawVis.fingers.length; i++) {
+      const f = clawVis.fingers[i];
+      f.upper.rotation.x = -ang;
+      // v4.2: 인형을 감쌀수록 끝 마디가 안쪽으로 파고들고, 덜컹·긴장으로 미세하게 떨린다
+      const tremor = sq > 0.01 ? Math.sin(time * 46 + i * 2.1) * 0.022 * sq : 0;
+      f.lower.rotation.x = K.curl + sq * (K.digCurl || 0) + tremor;
+    }
   }
 
   /** 골든 모드일 때 글로우 숨쉬기 */
