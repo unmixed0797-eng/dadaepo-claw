@@ -552,6 +552,42 @@ export function buildPhotoPlushMesh(type, img, opts = {}) {
 
   // 윗부분 장식 — 천 고리 + 금속 키링 고리 + 짧은 체인 링
   const topY = cy + P.h / 2;
+
+  // ── v4.5: 꽤여운 3D 봉제 팔·다리·귀 (사진 테두리 색 천 · 0원 로컬) ──
+  //  “네모 사진”이 아니라 진짜 봉제 인형 실루엣: 양옆 팔 2 · 아래 발 2 · 위 동그란 귀 2 (+ 기존 금속 키링)
+  const limbMat = new THREE.MeshPhysicalMaterial({
+    color: _photoPlushSideColor(edge, 0.08), roughness: 0.92, metalness: 0,
+    sheen: 0.6, sheenRoughness: 0.72, sheenColor: 0xffffff,
+    bumpMap: getVelboaBump(), bumpScale: 0.006,
+  });
+  limbMat.name = 'photoPlushLimbMat:' + type; limbMat.userData.own = true;
+  const innerMat = limbMat.clone();
+  innerMat.name = 'photoPlushInnerMat:' + type; innerMat.userData.own = true;
+  innerMat.color = _photoPlushSideColor(edge, 0.58);          // 귀 안쪽은 밝은 천
+  const addLimb = (name, geo, mat, x, y, z, rx = 0, rz = 0) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.name = name; m.position.set(x, y, z); m.rotation.set(rx, 0, rz);
+    m.castShadow = true; m.receiveShadow = true; m.userData.photoLimb = true;
+    group.add(m);
+    return m;
+  };
+  const halfW = P.w / 2;
+  // 팔 2개 — 어깨에서 바깥·아래로 쓱 내려온 둥근 봉제 팔
+  const armGeo = new THREE.CapsuleGeometry(0.048, 0.07, 4, 10);
+  addLimb('photoPlushArmL', armGeo, limbMat, -(halfW + 0.028), cy - 0.005, 0, 0, -0.95);
+  addLimb('photoPlushArmR', armGeo, limbMat, (halfW + 0.028), cy - 0.005, 0, 0, 0.95);
+  // 발 2개 — 쿠션 아래 모서리에 앞쪽으로 살짝 나온 작은 발 (바닥면 = 구 반지름 -0.27 유지)
+  const footGeo = new THREE.CapsuleGeometry(0.042, 0.055, 4, 10);
+  addLimb('photoPlushFootL', footGeo, limbMat, -0.12, cy - P.h / 2 + 0.042, 0.03, Math.PI / 2);
+  addLimb('photoPlushFootR', footGeo, limbMat, 0.12, cy - P.h / 2 + 0.042, 0.03, Math.PI / 2);
+  // 동그란 귀 2개 + 밝은 귀 안쪽
+  const earGeo = new THREE.SphereGeometry(0.062, 16, 12);
+  const earL = addLimb('photoPlushEarL', earGeo, limbMat, -0.145, topY + 0.018, 0); earL.scale.set(1, 1, 0.55);
+  const earR = addLimb('photoPlushEarR', earGeo, limbMat, 0.145, topY + 0.018, 0); earR.scale.set(1, 1, 0.55);
+  const earInGeo = new THREE.SphereGeometry(0.036, 14, 10);
+  const earIL = addLimb('photoPlushEarInnerL', earInGeo, innerMat, -0.145, topY + 0.020, 0.030); earIL.scale.set(1, 1, 0.42);
+  const earIR = addLimb('photoPlushEarInnerR', earInGeo, innerMat, 0.145, topY + 0.020, 0.030); earIR.scale.set(1, 1, 0.42);
+
   const loopMat = new THREE.MeshPhysicalMaterial({
     color: _photoPlushSideColor(edge, 0.16), roughness: 0.92, metalness: 0, sheen: 0.5, sheenRoughness: 0.75,
     bumpMap: getVelboaBump(), bumpScale: 0.004,
@@ -603,13 +639,24 @@ export function updatePhotoPlushView(group, img, opts = {}) {
 export function getPhotoPlushInfo(group) {
   if (!group || !group.userData || !group.userData.photoPlush) return null;
   let body = null, ring = null, loop = null, chain = null;
+  const limbs = { arms: 0, feet: 0, ears: 0, inner: 0, mats: [] };
   group.traverse((o) => {
     if (!o.name) return;
     if (o.name.startsWith('photoPlushBody')) body = o;
     else if (o.name === 'photoPlushRing') ring = o;
     else if (o.name === 'photoPlushLoop') loop = o;
     else if (o.name === 'photoPlushChain') chain = o;
+    else if (o.name.startsWith('photoPlushArm')) limbs.arms++;
+    else if (o.name.startsWith('photoPlushFoot')) limbs.feet++;
+    else if (o.name.startsWith('photoPlushEarInner')) limbs.inner++;
+    else if (o.name.startsWith('photoPlushEar')) limbs.ears++;
+    if (o.name.startsWith('photoPlush') && o.userData && o.userData.photoLimb && o.material) {
+      const c = '#' + o.material.color.getHexString();
+      if (!limbs.mats.includes(c)) limbs.mats.push(c);
+    }
   });
+  const limbNames = [];
+  group.traverse((o) => { if (o.name && o.userData && o.userData.photoLimb) limbNames.push(o.name); });
   const box = new THREE.Box3().setFromObject(group);
   const size = new THREE.Vector3(); box.getSize(size);
   let localSize = null;
@@ -635,6 +682,7 @@ export function getPhotoPlushInfo(group) {
     ring: ring ? { name: ring.name, mat: ring.material.name, metalness: ring.material.metalness, rough: ring.material.roughness, color: '#' + ring.material.color.getHexString() } : null,
     loop: loop ? { name: loop.name, mat: loop.material.name } : null,
     chain: !!chain,
+    limbs: { arms: limbs.arms, feet: limbs.feet, ears: limbs.ears, inner: limbs.inner, mats: limbs.mats, names: limbNames },
     edge: info.edge || null,
     face3dVisible: null,
     hasDecal: !!group.getObjectByName('faceDecal:' + group.userData.dollType),

@@ -72,6 +72,7 @@ const G = {
   detailOpen: false, detailType: null, resultHold: 2.1,
   newDolls: {},
   camAutoAllowed: true, camAutoSwitched: false, prevCam: 'first',
+  pickupPrevCam: null, pickupCam: false,   // v4.5: PICKUP_WAIT '꺼내기' 카메라(정면 PRIZE 문 프레임) 복귀용
   swingPhase: 'travel', swingPhaseT: 0, released: false, droppedDoll: null, collectedDolls: [],
   manual: false,
   inApp: false,            // v4: 카카오톡/인스타 인앱 브라우저 감지
@@ -80,7 +81,7 @@ const G = {
 let timingOpen = false;
 let btnPressed = false;
 // v4.4: PICKUP_WAIT → 손으로 인형 꺼내기 모션 상태
-const PICKUP_ANIM = { active: false, animating: false, type: null, dollId: null, p: 0, startAt: 0, endedAt: 0, from: { x: 0, y: 0 }, prizePos: { x: 0, y: 0 } };
+const PICKUP_ANIM = { active: false, animating: false, type: null, dollId: null, p: 0, startAt: 0, endedAt: 0, from: { x: 0, y: 0 }, prizePos: { x: 0, y: 0 }, doorCenter: { x: 0, y: 0 }, handAt: { x: 0, y: 0 } };
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  저장 / 불러오기 (localStorage)
@@ -515,7 +516,7 @@ function markChip(mode) {
 }
 
 function setCameraMode(mode, byUser = true) {
-  if (byUser) { G.camAutoAllowed = false; G.camAutoSwitched = false; }
+  if (byUser) { G.camAutoAllowed = false; G.camAutoSwitched = false; G.pickupCam = false; }
   stage.rig.setMode(mode, !!byUser);   // 같은 칩을 다시 누르면 수동 회전을 풀고 프리셋(시선 연동)으로 복귀
   markChip(mode);
   sfx('click');
@@ -826,19 +827,38 @@ function doSlip() {
 function positionPickupUi() {
   if (!els.prizeHit || !els.btnPickup) return;
   const w = window.innerWidth, h = window.innerHeight;
-  // 3D PRIZE 배출구 문 얼굴 위치를 화면으로 투영 → 조작부(아래 ~200px) 위로 clamp
-  const p = stage.projectWorld(CH.x - 0.05, -0.30, CONFIG.cabinet.halfD + 0.38);
-  const topMax = Math.min(h * 0.70, h - 215);
-  const px = Math.max(62, Math.min(w - 62, p.x));
-  const py = Math.max(140, Math.min(topMax, p.y));
+  // v4.5: 3D 'PRIZE' 배출구 문(흰 테둘리 검은 네모 창)의 실제 중심·네 모서리를 화면 좌표로 정확히 투영
+  const d = prizeDoorScreen();
+  const halfW = Math.max(52, Math.min(96, (d.x1 - d.x0) / 2));
+  const halfH = Math.max(29, Math.min(56, (d.y1 - d.y0) / 2));
+  // 문이 하단 조작부(조이스틱·뽑기 버튼, 아래 ~215px) 뒤로 절대 숨지 않도록 clamp
+  const topMax = Math.min(h * 0.70, h - 215) - halfH;
+  const px = Math.max(halfW + 6, Math.min(w - halfW - 6, d.cx));
+  const py = Math.max(140 + halfH, Math.min(topMax, d.cy));
   els.prizeHit.style.left = px.toFixed(1) + 'px';
   els.prizeHit.style.top = py.toFixed(1) + 'px';
+  els.prizeHit.style.width = (halfW * 2).toFixed(1) + 'px';
+  els.prizeHit.style.height = (halfH * 2).toFixed(1) + 'px';
   PICKUP_ANIM.prizePos = { x: px, y: py };
-  // 손 모션 시작점 = 배출구 구멍(바닥) 위치
-  const hp = stage.projectWorld(CH.x, 0.10, CH.z);
-  PICKUP_ANIM.from = {
-    x: Math.max(56, Math.min(w - 56, hp.x)),
-    y: Math.max(h * 0.30, Math.min(h - 178, hp.y)),
+  PICKUP_ANIM.doorCenter = { x: d.cx, y: d.cy };
+  // 손 모션 시작점 = PRIZE 네모 문 중앙 (손바닥이 문 안으로 들어가도록 스테이지 중심은 손 크기만큼 위)
+  const offY = (CONFIG.pickup && CONFIG.pickup.handOffsetY) || 58;
+  PICKUP_ANIM.from = { x: px, y: py - offY };
+  PICKUP_ANIM.handAt = { x: px, y: py };
+}
+
+/** v4.5: PRIZE 배출구 문(검은 네모 창) 정면 중심·상하좌우 모서리의 화면 좌표(px) */
+function prizeDoorScreen() {
+  const PD = (CONFIG.chute && CONFIG.chute.prizeDoor) || { xo: -0.05, y: -0.55, zo: 0.365, w: 0.74, h: 0.40 };
+  const D = CONFIG.cabinet.halfD;
+  const cx = CH.x + PD.xo, cyy = PD.y, cz = D + PD.zo;
+  const c = stage.projectWorld(cx, cyy, cz);
+  const a = stage.projectWorld(cx - PD.w / 2, cyy - PD.h / 2, cz);
+  const b = stage.projectWorld(cx + PD.w / 2, cyy + PD.h / 2, cz);
+  return {
+    cx: c.x, cy: c.y,
+    x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), y0: Math.min(a.y, b.y), y1: Math.max(a.y, b.y),
+    world: [cx, cyy, cz],
   };
 }
 
@@ -857,6 +877,12 @@ function enterPickupWait() {
   PICKUP_ANIM.type = (a && a.type) || (G.droppedDoll && G.droppedDoll.type) || null;
   PICKUP_ANIM.dollId = G.droppedDoll ? G.droppedDoll.id : null;
   restoreCamera();
+  // v4.5: PRIZE 네모 문이 HUD·조작부 사이에 보이도록 '꺼내기' 카메라로 전환 + 문 둘레 은은한 발광 링 ON
+  if (!G.pickupCam) G.pickupPrevCam = stage.rig.mode;
+  G.pickupCam = true;
+  stage.rig.setMode('pickup');
+  markChip('');
+  stage.setPrizeGlow(true);
   updatePickupUi();
   showToast('🎉 인형이 나왔어요! 👆 PRIZE 배출구 또는 [🤲 인형 꺼내기!]를 누르세요', 'good', 2400);
   sfx('pickupReady'); vibrate([30, 40, 30]);
@@ -865,6 +891,9 @@ function enterPickupWait() {
 
 function startPickupAnim() {
   if (G.state !== 'PICKUP_WAIT' || PICKUP_ANIM.animating) return false;
+  // v4.5: '꺼내기' 카메라가 아직 넘어오는 중이면 먼저 앉혀서 PRIZE 문 좌표를 정확히 잡는다 (사용자가 다른 카메라를 골랐으면 그대로 둠)
+  if (stage.rig.mode === 'pickup' && stage.rig.transition) stage.rig.snapToPreset(sim.claw);
+  positionPickupUi();
   PICKUP_ANIM.animating = true;
   PICKUP_ANIM.p = 0;
   PICKUP_ANIM.startAt = performance.now();
@@ -897,32 +926,57 @@ function applyPickupAnim(p) {
   const st = els.handStage;
   if (!st) return;
   const w = window.innerWidth, h = window.innerHeight;
-  const C = CONFIG.pickup || { riseEnd: 0.3, moveEnd: 0.8 };
+  const C = CONFIG.pickup || {};
   const from = PICKUP_ANIM.from || { x: w * 0.28, y: h * 0.62 };
-  const to = { x: w * 0.5, y: h * 0.42 };
+  const to = { x: w * 0.5, y: h * 0.45 };
   const cl = (v, a, b) => Math.max(a, Math.min(b, v));
   const easeOut = (t) => 1 - Math.pow(1 - t, 3);
   const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-  const riseEnd = C.riseEnd || 0.30, moveEnd = C.moveEnd || 0.80;
-  const t1 = cl(p / riseEnd, 0, 1);
-  const t2 = cl((p - riseEnd) / Math.max(0.01, moveEnd - riseEnd), 0, 1);
-  const t3 = cl((p - moveEnd) / Math.max(0.01, 1 - moveEnd), 0, 1);
-  const e1 = easeOut(t1), e2 = easeInOut(t2);
-  const x = from.x + (to.x - from.x) * e2;
-  let y;
-  if (t2 <= 0) y = from.y + (1 - e1) * 210;
-  else y = from.y + (to.y - from.y) * e2 - Math.sin(Math.PI * t2) * 26;
-  let scale = 0.62 + 0.38 * e1;
-  scale += (1.12 - scale) * e2;
-  const pop = t3 > 0 ? Math.sin(Math.PI * t3) * 0.22 : 0;
-  scale += pop;
-  const rot = (1 - e1) * -10 + e2 * 5;
-  st.style.opacity = String(Math.min(1, t1 * 1.6));
+  // v4.5 3단: ① PRIZE 네모 문 안으로 쑉 들어감 → ② 인형을 쥐고 문 밖으로 쏙 → ③ 화면 중앙 앞으로
+  const dipEnd = C.dipEnd || 0.20, riseEnd = C.riseEnd || 0.46, moveEnd = C.moveEnd || 0.82;
+  const tD = cl(p / dipEnd, 0, 1);
+  const tR = cl((p - dipEnd) / Math.max(0.01, riseEnd - dipEnd), 0, 1);
+  const tM = cl((p - riseEnd) / Math.max(0.01, moveEnd - riseEnd), 0, 1);
+  const tP = cl((p - moveEnd) / Math.max(0.01, 1 - moveEnd), 0, 1);
+  const eD = easeOut(tD), eR = easeOut(tR), eM = easeInOut(tM);
+  const pullH = Math.max(72, Math.min(124, h * 0.145));  // 문 밖으로 빼올리는 높이(px) — 상단 HUD 버튼 아래에서 머무르게
+  const dipY = 24;                                        // 문 안으로 들어가는 깊이(px)
+  let x = from.x, y = from.y + dipY * eD;
+  let scale = 0.46 + 0.20 * eD;
+  let rot = -9 * eD;
+  let opacity = Math.min(1, tD * 3.4);
+  let dollS = 0.01, dollO = 0;
+  if (tR > 0) {
+    y = from.y + dipY - (dipY + pullH) * eR;
+    scale = 0.66 + 0.30 * eR;
+    rot = -9 * (1 - eR);
+    dollS = 0.35 + 0.65 * cl(tR * 1.7, 0, 1);
+    dollO = Math.min(1, tR * 4.5);
+  }
+  if (tM > 0) {
+    const y0 = from.y + dipY - pullH;
+    x = from.x + (to.x - from.x) * eM;
+    y = y0 + (to.y - y0) * eM - Math.sin(Math.PI * tM) * 18;
+    scale = 0.96 + (1.12 - 0.96) * eM;
+    rot = 3 * eM;
+    dollS = 1; dollO = 1;
+  }
+  if (tP > 0) {
+    scale += Math.sin(Math.PI * tP) * 0.18;
+    y -= Math.sin(Math.PI * tP) * 8;
+    dollS = 1 + Math.sin(Math.PI * tP) * 0.12;
+  }
+  st.style.opacity = String(opacity);
   st.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%) scale(${scale.toFixed(3)}) rotate(${rot.toFixed(2)}deg)`;
-  if (els.handSpark) els.handSpark.style.opacity = String(t3 > 0 ? Math.min(1, t3 * 1.8) : 0);
-  if (els.handDollImg) els.handDollImg.style.filter = t3 > 0
-    ? `drop-shadow(0 0 ${(10 + 18 * Math.sin(Math.PI * t3)).toFixed(1)}px rgba(255,225,130,.95))`
-    : '';
+  if (els.handSpark) els.handSpark.style.opacity = String(tP > 0 ? Math.min(1, tP * 1.8) : 0);
+  if (els.handDollImg) {
+    els.handDollImg.style.opacity = String(dollO);
+    els.handDollImg.style.transform = `scale(${dollS.toFixed(3)})`;
+    els.handDollImg.style.transformOrigin = '50% 80%';
+    els.handDollImg.style.filter = tP > 0
+      ? `drop-shadow(0 0 ${(10 + 18 * Math.sin(Math.PI * tP)).toFixed(1)}px rgba(255,225,130,.95))`
+      : '';
+  }
 }
 
 function finishPickupAnim() {
@@ -941,6 +995,13 @@ function hidePickupUi() {
   if (els.handGrab) els.handGrab.classList.add('hidden');
   if (els.btnPickup) els.btnPickup.classList.add('hidden');
   if (els.prizeHit) els.prizeHit.classList.add('hidden');
+  stage.setPrizeGlow(false);
+  if (G.pickupCam) {                         // v4.5: '꺼내기' 카메라 → 보던 카메라로 복귀
+    G.pickupCam = false;
+    const pc = G.pickupPrevCam || 'first';
+    stage.rig.setMode(pc);
+    markChip(pc);
+  }
 }
 
 function enterResult(won) {
@@ -2298,7 +2359,7 @@ window.__t010 = {
     const hs = els.handStage ? getComputedStyle(els.handStage) : null;
     const hr = els.handStage ? els.handStage.getBoundingClientRect() : null;
     return {
-      state: G.state, active: PICKUP_ANIM.active, animating: PICKUP_ANIM.animating, p: +PICKUP_ANIM.p.toFixed(3), type: PICKUP_ANIM.type, dollId: PICKUP_ANIM.dollId,
+      state: G.state, active: PICKUP_ANIM.active, animating: PICKUP_ANIM.animating, p: +PICKUP_ANIM.p.toFixed(3), type: PICKUP_ANIM.type, dollId: PICKUP_ANIM.dollId, startAt: PICKUP_ANIM.startAt,
       animMs: (CONFIG.pickup && CONFIG.pickup.animMs) || 1000,
       durationMs: PICKUP_ANIM.endedAt ? Math.round(PICKUP_ANIM.endedAt - PICKUP_ANIM.startAt) : null,
       btn: rect(els.btnPickup), prize: rect(els.prizeHit), hand: rect(els.handGrab),
@@ -2309,9 +2370,13 @@ window.__t010 = {
       handSvgPresent: !!(els.handGrab && els.handGrab.querySelector('svg.hand-svg')),
       bannerVisible: els.banner.classList.contains('show'),
       from: { ...PICKUP_ANIM.from }, prizePos: { ...PICKUP_ANIM.prizePos },
+      doorCenter: { ...PICKUP_ANIM.doorCenter }, handAt: { ...PICKUP_ANIM.handAt },
+      door: prizeDoorScreen(), camMode: stage.rig.mode, camPos: stage.camera.position.toArray().map((v) => +v.toFixed(2)),
       viewport: [window.innerWidth, window.innerHeight],
     };
   },
+  prizeDoorInfo() { return stage.prizeDoorInfo(); },
+  clawInfo() { return stage.clawInfo(); },
   startPickup() { ensureAudio(); return startPickupAnim(); },
   finishPickup() { if (G.state === 'PICKUP_WAIT' && !PICKUP_ANIM.animating) { PICKUP_ANIM.animating = true; finishPickupAnim(); } return this.snapshot(); },
   photoPlushInfo(type) {

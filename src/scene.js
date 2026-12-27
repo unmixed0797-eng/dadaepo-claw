@@ -210,6 +210,9 @@ function buildClawVisual() {
   addMesh(new THREE.CylinderGeometry(0.04, 0.04, 0.05, 12), accentMat, 0, -0.075, 0);
 
   // 집게 다리 3발 (120° 간격)
+  // v4.5: 실제 오락실 '얇은 스테인리스 3발 집게'처럼 발 굵기·두께를 약 50% 축소
+  //  (반지름  0.026→0.0125 · 0.024→0.0115 · 패드 0.036→0.019 · 길이는 그대로/약간 길게)
+  //  → 벌림 각도·관절 위치·끝단 높이는 v4.4와 같아 열렸을 때 전체 폭·인형 감싸는 크기(파지력)는 유지
   const fingers = [];
   for (let i = 0; i < 3; i++) {
     const pivot = new THREE.Group();
@@ -219,17 +222,20 @@ function buildClawVisual() {
 
     const upper = new THREE.Group();
     pivot.add(upper);
-    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.17, 4, 10), metalMat);
-    arm.position.y = -0.095; arm.castShadow = true; upper.add(arm);
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.0125, 0.198, 4, 10), metalMat);
+    arm.name = 'clawArm' + i;
+    arm.position.y = -0.103; arm.castShadow = true; arm.scale.set(1.15, 1, 0.72); upper.add(arm); // 얇은 납짝 스틸 날
 
     const lower = new THREE.Group();
-    lower.position.y = -0.19;
+    lower.position.y = -0.206;   // v4.5: 얇아진 만큼 관절을 0.016 더 내려 열림 폭·감싸는 크기 유지
     upper.add(lower);
-    const tip = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.105, 4, 10), metalMat);
-    tip.position.y = -0.062; tip.castShadow = true; lower.add(tip);
-    // 실리콘 패드
-    const pad = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 10), accentMat);
-    pad.position.set(0, -0.128, -0.004); pad.scale.set(1, 1.2, 0.8); pad.castShadow = true; lower.add(pad);
+    const tip = new THREE.Mesh(new THREE.CapsuleGeometry(0.0115, 0.136, 4, 10), metalMat);
+    tip.name = 'clawTip' + i;
+    tip.position.y = -0.070; tip.castShadow = true; tip.scale.set(1.15, 1, 0.72); lower.add(tip);
+    // 실리콘 패드 — 작고 날렵하게 (r 0.036 → 0.019, 끝단 높이는 v4.4와 동일)
+    const pad = new THREE.Mesh(new THREE.SphereGeometry(0.019, 12, 10), accentMat);
+    pad.name = 'clawPad' + i;
+    pad.position.set(0, -0.146, -0.003); pad.scale.set(1, 1.3, 1.0); pad.castShadow = true; lower.add(pad);
     lower.rotation.x = CONFIG.claw.curl;
 
     fingers.push({ pivot, upper, lower, tip });
@@ -649,6 +655,20 @@ export function createStage(canvas) {
   const prizePlane = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.16), prizeMat);
   prizePlane.position.set(CH.x - 0.05, -0.22, D + 0.385);
   cab.add(prizePlane);
+  // v4.5: PICKUP_WAIT 때 PRIZE 네모 배출구 문 둘레에 켜지는 은은한 발광 링 (기본 숨김)
+  const PD = CH.prizeDoor || { xo: -0.05, y: -0.55, zo: 0.365, w: 0.74, h: 0.40, frameW: 0.78, frameH: 0.43 };
+  const prizeDoorCenter = new THREE.Vector3(CH.x + PD.xo, PD.y, D + PD.zo);
+  const prizeGlowMat = new THREE.MeshBasicMaterial({
+    color: 0x8ff6ff, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  prizeGlowMat.name = 'prizeDoorGlowMat';
+  const prizeDoorGlow = new THREE.Mesh(new THREE.TorusGeometry(1, 0.05, 8, 64), prizeGlowMat);
+  prizeDoorGlow.name = 'prizeDoorGlow';
+  prizeDoorGlow.position.set(prizeDoorCenter.x, prizeDoorCenter.y, D + PD.zo + 0.035);
+  prizeDoorGlow.scale.set(PD.frameW / 2, PD.frameH / 2, 1);
+  prizeDoorGlow.visible = false;
+  prizeDoorGlow.renderOrder = 3;
+  cab.add(prizeDoorGlow);
   // 정면 오른쪽 장식 LED 점 3개
   for (let i = 0; i < 3; i++) {
     const dot = new THREE.Mesh(new THREE.CircleGeometry(0.045, 16), neon(i % 2 ? CONFIG.colors.neonAmber : CONFIG.colors.neonPink, 2.2, 0.6, 3 + i, i));
@@ -1084,12 +1104,60 @@ export function createStage(canvas) {
     };
   }
 
+  /** v4.5: PICKUP_WAIT 때 PRIZE 배출구 문 발광 링 켜기/끄기 */
+  function setPrizeGlow(on) { prizeDoorGlow.visible = !!on; }
+
+  /** v4.5: PRIZE 배출구 문(검은 네모 창) 실제 좌표·발광 링 상태 (검수용) */
+  function prizeDoorInfo() {
+    const PD = CH.prizeDoor || { xo: -0.05, y: -0.55, zo: 0.365, w: 0.74, h: 0.40, frameW: 0.78, frameH: 0.43 };
+    return {
+      center: [CH.x + PD.xo, PD.y, D + PD.zo],
+      w: PD.w, h: PD.h, frameW: PD.frameW, frameH: PD.frameH,
+      glowVisible: !!prizeDoorGlow.visible,
+      glowOpacity: +prizeDoorGlow.material.opacity.toFixed(3),
+      glowName: prizeDoorGlow.name,
+      glowMat: prizeDoorGlow.material.type, blending: prizeDoorGlow.material.blending,
+      glowScale: [+prizeDoorGlow.scale.x.toFixed(3), +prizeDoorGlow.scale.y.toFixed(3)],
+      glowZ: +prizeDoorGlow.position.z.toFixed(3),
+    };
+  }
+
+  /** v4.5: 얇아진 집게발 치수 실측 (열림·파지·닫힘 폭 + 각 부품 반지름) */
+  function clawInfo() {
+    const g = clawVis.group, fps = clawVis.fingers, K = CONFIG.claw;
+    const saved = fps.map((f) => [f.upper.rotation.x, f.lower.rotation.x]);
+    const measure = (open) => {
+      const ang = K.closeAngle + (K.openAngle - K.closeAngle) * open;
+      for (const f of fps) { f.upper.rotation.x = -ang; f.lower.rotation.x = K.curl; f.pivot.updateWorldMatrix(true, true); }
+      const b = new THREE.Box3();
+      for (const f of fps) b.expandByObject(f.pivot);
+      return {
+        width: +(b.max.x - b.min.x).toFixed(3), depth: +(b.max.z - b.min.z).toFixed(3),
+        bottom: +(b.min.y - g.position.y).toFixed(3), top: +(b.max.y - g.position.y).toFixed(3),
+      };
+    };
+    const open = measure(1), grip = measure(K.gripOpen), closed = measure(0);
+    fps.forEach((f, i) => { f.upper.rotation.x = saved[i][0]; f.lower.rotation.x = saved[i][1]; f.pivot.updateWorldMatrix(true, true); });
+    const radii = { arm: [], tip: [], pad: [] };
+    for (const f of fps) {
+      f.pivot.traverse((o) => {
+        if (!o.isMesh || !o.geometry || !o.geometry.parameters) return;
+        const p = o.geometry.parameters;
+        if (o.name.startsWith('clawArm')) radii.arm.push(+p.radius.toFixed(4));
+        else if (o.name.startsWith('clawTip')) radii.tip.push(+p.radius.toFixed(4));
+        else if (o.name.startsWith('clawPad')) radii.pad.push(+p.radius.toFixed(4));
+      });
+    }
+    return { scale: K.scale, openAngle: +(K.openAngle * 180 / Math.PI).toFixed(1), gripOpen: K.gripOpen, open, grip, closed, radii };
+  }
+
   function update(dt, claw, time) {
     // 네온 미세 펄스
     for (const n of neonMats) {
       n.mat.emissiveIntensity = n.base * (1 + Math.sin(time * n.speed + n.phase) * n.amp * 0.35);
     }
     animateGolden(time, dt);
+    if (prizeDoorGlow.visible) prizeDoorGlow.material.opacity = 0.44 + Math.sin(time * 4.4) * 0.22;
     // 탑다운 조준 시 상단 레일(브리지·캐리지·천장)이 시야를 가리지 않게 숨긴다
     const topView = rig.mode === 'top';
     bridge.visible = !topView;
@@ -1108,6 +1176,8 @@ export function createStage(canvas) {
     createSelfieTexture, setSelfieTexture, selfieInfo,
     // v4.4: 아크릴 가드 · 화면 투영
     guardInfo, projectWorld,
+    // v4.5: PRIZE 문 발광 링 · 얇아진 집게 치수
+    setPrizeGlow, prizeDoorInfo, clawInfo,
   };
 }
 
