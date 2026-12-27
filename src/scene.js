@@ -717,6 +717,46 @@ export function createStage(canvas) {
   chuteGlow.renderOrder = 2;
   cab.add(chuteGlow);
 
+  // ── v4.4: 배출구 투명 아크릴 가드 벽 4면 (높이 0.27 m) + 상단 시안/화이트 광택 테두리 ──
+  //  인형이 더미 쪽(안쪽·오른쪽·뒷면)에서 굴러 구멍으로 그냥 미끄러져 들어가지 못하고 부딪히게.
+  //  위는 열려 있어 집게가 인형을 들어 올렸다가(hoverY 2.51) 구멍 중앙 위에서 떨어뜨리면 그대로 통로로 들어간다.
+  const GH = CH.guardH || 0.27, GT = CH.guardT || 0.03;
+  const guardMat = new THREE.MeshPhysicalMaterial({
+    color: 0xcff4ff, transparent: true, opacity: CH.guardOpacity || 0.22,
+    roughness: 0.04, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.03,
+    reflectivity: 0.95, side: THREE.DoubleSide, depthWrite: false,
+  });
+  guardMat.name = 'chuteGuardMat';
+  const guardEdgeMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe8fdff, emissive: new THREE.Color(0x7fe9ff), emissiveIntensity: 1.7,
+    roughness: 0.12, metalness: 0.15, clearcoat: 1.0, clearcoatRoughness: 0.04,
+  });
+  guardEdgeMat.name = 'chuteGuardEdgeMat';
+  const mkGuard = (name, w, x, z, rotY) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, GH), guardMat);
+    m.position.set(x, GH / 2 + 0.002, z);
+    m.rotation.y = rotY;
+    m.name = name; m.renderOrder = 2;
+    cab.add(m);
+    return m;
+  };
+  const gW = CH.halfX * 2 + GT * 2, gD = CH.halfZ * 2 + GT * 2;
+  mkGuard('chuteGuardBack', gW, CH.x, hz0 - GT / 2, 0);
+  mkGuard('chuteGuardFront', gW, CH.x, hz1 + GT / 2, 0);
+  mkGuard('chuteGuardLeft', gD, hx0 - GT / 2, CH.z, Math.PI / 2);
+  mkGuard('chuteGuardRight', gD, hx1 + GT / 2, CH.z, Math.PI / 2);
+  // 상단 광택 테두리 (시안/화이트) + 모서리 기둥
+  const gEdgeY = GH + 0.004;
+  const mkGuardEdge = (name, w, d, x, z) => {
+    const m = box(guardEdgeMat, w, 0.022, d, x, gEdgeY, z, false, false);
+    m.name = name;
+    return m;
+  };
+  mkGuardEdge('chuteGuardEdgeBack', gW + 0.02, GT + 0.02, CH.x, hz0 - GT / 2);
+  mkGuardEdge('chuteGuardEdgeFront', gW + 0.02, GT + 0.02, CH.x, hz1 + GT / 2);
+  mkGuardEdge('chuteGuardEdgeLeft', GT + 0.02, gD + 0.02, hx0 - GT / 2, CH.z);
+  mkGuardEdge('chuteGuardEdgeRight', GT + 0.02, gD + 0.02, hx1 + GT / 2, CH.z);
+
   // ── 내부 벽 · 밤하늘/심해 배경 ─────────────────────────────
   const wallMat = M({ color: 0x17134a, roughness: 0.72, metalness: 0.15 });
   box(wallMat, W * 2 + 0.24, H + 0.2, 0.08, 0, H / 2, -D - 0.05);     // 뒷면 벽(셀카 거울 화면이 비치는 패널)
@@ -1003,6 +1043,47 @@ export function createStage(canvas) {
     rig.setAspect(w / h);
   }
 
+  /** v4.4: 월드 좌표 → 화면 CSS 픽셀 (PICKUP_WAIT 배출구 핫스팟·손 모션 위치용) */
+  const _pv = new THREE.Vector3();
+  function projectWorld(x, y, z) {
+    camera.updateMatrixWorld(true);
+    _pv.set(x, y, z).project(camera);
+    const w = canvas.clientWidth || window.innerWidth;
+    const h = canvas.clientHeight || window.innerHeight;
+    return {
+      x: (_pv.x * 0.5 + 0.5) * w, y: (-_pv.y * 0.5 + 0.5) * h,
+      ndcX: +_pv.x.toFixed(3), ndcY: +_pv.y.toFixed(3), w, h,
+    };
+  }
+
+  /** v4.4: 아크릴 가드 검수용 상태 */
+  function guardInfo() {
+    const names = [];
+    let panels = 0, edges = 0, opacity = null, height = null, matType = null, transparent = null;
+    for (const n of ['chuteGuardBack', 'chuteGuardFront', 'chuteGuardLeft', 'chuteGuardRight']) {
+      const m = scene.getObjectByName(n);
+      if (!m) continue;
+      names.push(n);
+      if (m.material && m.material.type === 'MeshPhysicalMaterial') {
+        panels++;
+        opacity = +m.material.opacity.toFixed(2);
+        matType = m.material.type;
+        transparent = !!m.material.transparent;
+        height = +(m.geometry.parameters ? m.geometry.parameters.height : GH).toFixed(3);
+      }
+    }
+    for (const n of ['chuteGuardEdgeBack', 'chuteGuardEdgeFront', 'chuteGuardEdgeLeft', 'chuteGuardEdgeRight']) {
+      if (scene.getObjectByName(n)) edges++;
+    }
+    const eb = scene.getObjectByName('chuteGuardEdgeBack');
+    return {
+      names, panels, edges, opacity, height, matType, transparent,
+      edgeMaterial: eb && eb.material ? { type: eb.material.type, color: '#' + eb.material.color.getHexString(), emissive: '#' + eb.material.emissive.getHexString(), emissiveIntensity: eb.material.emissiveIntensity } : null,
+      guardH: GH, guardT: GT,
+      topY: +(GH + 0.015).toFixed(3),
+    };
+  }
+
   function update(dt, claw, time) {
     // 네온 미세 펄스
     for (const n of neonMats) {
@@ -1025,6 +1106,8 @@ export function createStage(canvas) {
     glassMat, signMat,
     // v4.3: 셀카 거울 레이어
     createSelfieTexture, setSelfieTexture, selfieInfo,
+    // v4.4: 아크릴 가드 · 화면 투영
+    guardInfo, projectWorld,
   };
 }
 

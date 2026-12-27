@@ -34,12 +34,16 @@ export class ClawSim {
     this.matFloor = new CANNON.Material('floor');
     this.matDoll = new CANNON.Material('doll');
     this.matWall = new CANNON.Material('wall');
-    // v4.3: 배출구 통로 전용 재질 — 아주 매끄럽고 반발 0 (인형이 통로 벽에 끼이거나 튕기지 않고 쑥 미끄러져 떨어진다)
+    // v4.3: 배출구 통로 전용 재질 — 아주 매끄럽고 반발 0 (인형이 통로 벽에 끼이거나 튕기지 않고 쓱 미끄러져 떨어진다)
     this.matChute = new CANNON.Material('chute');
+    // v4.4: 배출구 아크릴 가드 전용 재질 — 매끄러운 플라스틱, 살짝 튕기지만 낮은 반발
+    this.matGuard = new CANNON.Material('acrylic');
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.matFloor, this.matDoll, { friction: 0.62, restitution: 0.10 }));
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.matDoll, this.matDoll, { friction: 0.45, restitution: 0.14 }));
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.matWall, this.matDoll, { friction: 0.35, restitution: 0.30 }));
     this.world.addContactMaterial(new CANNON.ContactMaterial(this.matChute, this.matDoll, { friction: 0.01, restitution: 0.01 }));
+    this.world.addContactMaterial(new CANNON.ContactMaterial(this.matGuard, this.matDoll, { friction: 0.10, restitution: 0.16 }));
+    this.guardBodies = [];
 
     this.dollSeq = 0;
     this.dolls = [];
@@ -113,6 +117,18 @@ export class ClawSim {
     this._box(0.04, 0.4, CH.halfZ + LIP * 2, hx1 + 0.04 - LIP, -0.40, CH.z, this.matChute);
     this._box(CH.halfX + LIP * 2, 0.4, 0.04, CH.x, -0.40, hz0 - 0.04 + LIP, this.matChute);
     this._box(CH.halfX + LIP * 2, 0.4, 0.04, CH.x, -0.40, hz1 + 0.04 - LIP, this.matChute);
+
+    // 7) v4.4: 배출구 아크릴 가드 충돌 벽 4면 — 구멍 테두리 둘레에 높이 guardH(0.27 m)로 서 있다.
+    //    안쪽(뒤)·오른쪽·앞·왼쪽 모두 막아, 굴러오는 인형이 그냥 빠지지 않고 가드에 부딪힌다.
+    //    위는 열려 있어, 집게가 인형을 높이 들어 구멍 중앙 위에서 떨어뜨리면 그대로 통로로 들어간다.
+    const GH = CH.guardH || 0.27, GT = CH.guardT || 0.03;
+    this.guardBodies = [
+      this._box(GT / 2, GH / 2, CH.halfZ + GT, hx0 - GT / 2, GH / 2, CH.z, this.matGuard),      // 왼쪽
+      this._box(GT / 2, GH / 2, CH.halfZ + GT, hx1 + GT / 2, GH / 2, CH.z, this.matGuard),      // 오른쪽 (더미 쪽)
+      this._box(CH.halfX + GT, GH / 2, GT / 2, CH.x, GH / 2, hz0 - GT / 2, this.matGuard),      // 뒤쪽 — 안쪽(더미 쪽)
+      this._box(CH.halfX + GT, GH / 2, GT / 2, CH.x, GH / 2, hz1 + GT / 2, this.matGuard),      // 앞쪽 (유리 쪽)
+    ];
+    this.guardBodies.forEach((b, i) => { b.userData = { guard: true, side: ['left', 'right', 'back', 'front'][i] }; });
 
     // 벽 4면
     const wy = H / 2;
@@ -467,6 +483,25 @@ export class ClawSim {
       squeeze: +k.squeeze.toFixed(3), swayPhase: +k.swayPhase.toFixed(2),
       bounces: this.feel.bounces, lifts: this.feel.lifts, bounceMax: this.feel.bounceMax, sagMax: this.feel.sagMax,
       heldTilt, tiltX, tiltZ,
+    };
+  }
+
+  /** v4.4: 아크릴 가드 물리 상태 (검수용) */
+  guardPhysicsInfo() {
+    const CH2 = CONFIG.chute;
+    return {
+      count: this.guardBodies.length,
+      guards: this.guardBodies.map((b) => {
+        const s = b.shapes[0];
+        return {
+          side: b.userData ? b.userData.side : null,
+          material: b.material && b.material.name,
+          half: s && s.halfExtents ? [+s.halfExtents.x.toFixed(3), +s.halfExtents.y.toFixed(3), +s.halfExtents.z.toFixed(3)] : null,
+          pos: [+b.position.x.toFixed(3), +b.position.y.toFixed(3), +b.position.z.toFixed(3)],
+          topY: s && s.halfExtents ? +(b.position.y + s.halfExtents.y).toFixed(3) : null,
+        };
+      }),
+      chute: { ...CH2 },
     };
   }
 

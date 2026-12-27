@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { CONFIG } from './config.js';
 import { createStage } from './scene.js';
 import { ClawSim } from './physics.js';
-import { createDollMesh, createRaritySparkles, DOLL_INFO, DOLL_ORDER, DOLL_PHOTO, preloadDollPhotos, setCustomFaceTexture, makeCustomFaceTexture, makeCustomPortrait, extractEdgeColor, applyFaceToDollGroup, getDollFabricTint } from './dolls.js';
+import { createDollMesh, createRaritySparkles, DOLL_INFO, DOLL_ORDER, DOLL_PHOTO, preloadDollPhotos, setCustomFaceTexture, makeCustomFaceTexture, makeCustomPortrait, extractEdgeColor, applyFaceToDollGroup, getDollFabricTint, buildPhotoPlushMesh, updatePhotoPlushView, getPhotoPlushInfo } from './dolls.js';
 import { initCustomStore, getCustom, getCustomState, setCustomPhoto, setCustomName, setCustomAdjust, clearCustom, clearAllCustom, countCustomStored, processImageFile, loadImage, isCustomPhoto, CUSTOM_TYPES } from './custom.js';
 
 const CH = CONFIG.chute;
@@ -47,6 +47,9 @@ const els = {
   btnInfo: $('btnInfo'), infoModal: $('infoModal'), btnInfoClose: $('btnInfoClose'),
   // v4.3: 🪞 셀카 거울 버튼 · 숨은 <video>
   btnSelfie: $('btnSelfie'), selfieVideo: $('selfieVideo'),
+  // v4.4: 🤲 인형 꺼내기(PICKUP_WAIT) — PRIZE 배출구 핫스팟 · 꺼내기 버튼 · 손 모션 오버레이
+  btnPickup: $('btnPickup'), prizeHit: $('prizeHit'), handGrab: $('handGrab'), handStage: $('handStage'),
+  handDollImg: $('handDollImg'), handSpark: $('handSpark'),
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -76,6 +79,8 @@ const G = {
 
 let timingOpen = false;
 let btnPressed = false;
+// v4.4: PICKUP_WAIT → 손으로 인형 꺼내기 모션 상태
+const PICKUP_ANIM = { active: false, animating: false, type: null, dollId: null, p: 0, startAt: 0, endedAt: 0, from: { x: 0, y: 0 }, prizePos: { x: 0, y: 0 } };
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  저장 / 불러오기 (localStorage)
@@ -181,6 +186,8 @@ function sfx(name) {
     case 'fail': Sound.tone(300, 0.28, { type: 'sawtooth', vol: 0.1, to: 110 }); Sound.tone(190, 0.34, { type: 'triangle', vol: 0.09, to: 85, delay: 0.16 }); break;
     case 'double': Sound.tone(880, 0.07, { type: 'square', vol: 0.12 }); Sound.tone(1320, 0.12, { type: 'square', vol: 0.12, delay: 0.075 }); Sound.noise(0.07, { vol: 0.08, freq: 4200 }); break;
     case 'golden': [659.25, 880, 1174.66, 1568].forEach((f, i) => Sound.tone(f, 0.24, { type: 'sine', vol: 0.13, delay: i * 0.07 })); Sound.noise(0.6, { vol: 0.04, freq: 7000, delay: 0.05 }); break;
+    case 'pickupReady': Sound.tone(784, 0.12, { type: 'triangle', vol: 0.12 }); Sound.tone(1046.5, 0.16, { type: 'triangle', vol: 0.12, delay: 0.11 }); break;
+    case 'pickup': Sound.tone(420, 0.32, { type: 'sine', vol: 0.1, to: 980 }); Sound.noise(0.24, { vol: 0.06, freq: 3200, delay: 0.04 }); Sound.tone(1318.5, 0.2, { type: 'sine', vol: 0.1, delay: 0.62 }); break;
     default: break;
   }
 }
@@ -459,6 +466,8 @@ function updateLiveHud() {
       else if (h <= A.slightDist) { text = '🙂 살짝 어긋남 · 50%'; cls = 'aim-hint slight'; }
       else if (h <= A.farDist) { text = '😬 크게 어긋남 · 20%'; cls = 'aim-hint far'; }
     }
+  } else if (G.state === 'PICKUP_WAIT') {
+    text = '🤲 인형을 꺼내세요!'; cls = 'aim-hint golden';
   } else if (G.state === 'RESULT') {
     text = G.attempt && G.attempt.won ? '🎉 획득!' : '다음 도전!';
   } else {
@@ -473,6 +482,7 @@ function updateLiveHud() {
     case 'GRAB': main = '집기'; sub = '꽉!'; bc = 'busy'; break;
     case 'LIFT': main = '상승'; sub = '올리는 중'; bc = 'busy'; break;
     case 'SWING_TO_CHUTE': main = '이동'; sub = '출구로'; bc = 'busy'; break;
+    case 'PICKUP_WAIT': main = '꺼내기'; sub = '배출구에서'; bc = 'gold'; break;
     case 'RESULT': main = '결과'; sub = '잠시 후'; bc = 'busy'; break;
     default: break;
   }
@@ -532,14 +542,42 @@ function restoreCamera() {
 // ─────────────────────────────────────────────────────────────────────────────
 //  인형 메시
 // ─────────────────────────────────────────────────────────────────────────────
+/** v4.4: 해당 타입의 3D 인형 그룹 생성 — 내 사진이 있으면 원래 몸통 대신 '사진 통째로 봉제 쿠션 인형' */
+function createDollGroup(type) {
+  if (isCustomPhoto(type)) {
+    const img = customRawImgs[type];
+    if (img) {
+      const rec = getCustom(type);
+      const v = customView[type] || { zoom: rec ? rec.zoom : 1, offY: rec ? rec.offY : 0 };
+      const edge = customEdge[type] || (customEdge[type] = extractEdgeColor(img));
+      return buildPhotoPlushMesh(type, img, { zoom: v.zoom, offY: v.offY, edge });
+    }
+  }
+  return createDollMesh(type);
+}
 function attachMesh(rec) {
-  const group = createDollMesh(rec.type);
+  const group = createDollGroup(rec.type);
   const sp = createRaritySparkles(rec.type);
   if (sp) group.add(sp);
   group.position.set(rec.body.position.x, rec.body.position.y, rec.body.position.z);
   group.quaternion.set(rec.body.quaternion.x, rec.body.quaternion.y, rec.body.quaternion.z, rec.body.quaternion.w);
   stage.scene.add(group);
   rec.mesh = { group, sparkle: sp };
+}
+
+/** v4.4: 교체된 이전 그룹 정리 — 공유 재질(오리지널)은 건드리지 않고, own 표시된 포토 쿠션 재질·지오메트리만 해제 */
+function disposeDollGroup(group) {
+  if (!group) return;
+  group.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.geometry) { try { o.geometry.dispose(); } catch (e) { /* ignore */ } }
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      if (!m || !m.userData || !m.userData.own) continue;
+      try { if (m.map) m.map.dispose(); } catch (e) { /* ignore */ }
+      try { m.dispose(); } catch (e) { /* ignore */ }
+    }
+  });
 }
 
 function spawnInitialDolls() {
@@ -559,7 +597,7 @@ function respawnDoll() {
     // v3: 아담해진 캐비닛(2.24×1.96) 안에 새 인형이 들어갈 자리 찾기
     const cx = (Math.random() * 2 - 1) * (CONFIG.cabinet.halfW - rr - 0.10);
     const cz = (Math.random() * 2 - 1) * (CONFIG.cabinet.halfD - rr - 0.10);
-    const farChute = !(Math.abs(cx - CH.x) < CH.halfX + rr + 0.03 && Math.abs(cz - CH.z) < CH.halfZ + rr + 0.03);
+    const farChute = !(Math.abs(cx - CH.x) < CH.halfX + rr + 0.03 + (CH.guardT || 0.03) && Math.abs(cz - CH.z) < CH.halfZ + rr + 0.03 + (CH.guardT || 0.03));
     const farClaw = Math.hypot(cx - sim.claw.x, cz - sim.claw.z) > 0.34;
     if (!farChute || !farClaw) continue;
     let gap = 10;
@@ -571,7 +609,8 @@ function respawnDoll() {
     if (gap > 0.54) break;
   }
   x = bestX; z = bestZ;
-  const rec = sim.addDoll(type, x, z, CONFIG.claw.hoverY - 0.18);   // v2: 1.05 → v3: 0.86 (더미 바로 위)
+  // v4.4: 새 인형은 더미 바로 위에서 떨어뜨린다 (높아진 hoverY 2.51을 그대로 쓰면 너무 높이서 떨어져 많이 튄다)
+  const rec = sim.addDoll(type, x, z, Math.min(CONFIG.claw.hoverY - 0.18, 1.35));
   attachMesh(rec);
 }
 
@@ -582,7 +621,7 @@ function rescueDollFromChute(doll) {
   for (let i = 0; i < 48; i++) {
     const cx = (Math.random() * 2 - 1) * (CONFIG.cabinet.halfW - rr - 0.10);
     const cz = (Math.random() * 2 - 1) * (CONFIG.cabinet.halfD - rr - 0.10);
-    const farChute = !(Math.abs(cx - CH.x) < CH.halfX + rr + 0.10 && Math.abs(cz - CH.z) < CH.halfZ + rr + 0.10);
+    const farChute = !(Math.abs(cx - CH.x) < CH.halfX + rr + 0.10 + (CH.guardT || 0.03) && Math.abs(cz - CH.z) < CH.halfZ + rr + 0.10 + (CH.guardT || 0.03));
     if (!farChute) continue;
     let gap = 10;
     for (const d of sim.dolls) {
@@ -780,9 +819,134 @@ function doSlip() {
   sfx('slip'); vibrate([80, 40, 40]); screenShake(0.022, 0.22, 'slip');   // v2: 둔탁하게 미끄러짐 · v4: 화면 셰이크
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+//  v4.4: PICKUP_WAIT — 인형이 배출구로 빠지면 곧바로 결과 모달이 아니라,
+//  하단 PRIZE 배출구나 [🤲 인형 꺼내기!] 버튼을 눌러 손 모션으로 꺼낸 뒤 RESULT 를 연다.
+// ─────────────────────────────────────────────────────────────────────────────
+function positionPickupUi() {
+  if (!els.prizeHit || !els.btnPickup) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  // 3D PRIZE 배출구 문 얼굴 위치를 화면으로 투영 → 조작부(아래 ~200px) 위로 clamp
+  const p = stage.projectWorld(CH.x - 0.05, -0.30, CONFIG.cabinet.halfD + 0.38);
+  const topMax = Math.min(h * 0.70, h - 215);
+  const px = Math.max(62, Math.min(w - 62, p.x));
+  const py = Math.max(140, Math.min(topMax, p.y));
+  els.prizeHit.style.left = px.toFixed(1) + 'px';
+  els.prizeHit.style.top = py.toFixed(1) + 'px';
+  PICKUP_ANIM.prizePos = { x: px, y: py };
+  // 손 모션 시작점 = 배출구 구멍(바닥) 위치
+  const hp = stage.projectWorld(CH.x, 0.10, CH.z);
+  PICKUP_ANIM.from = {
+    x: Math.max(56, Math.min(w - 56, hp.x)),
+    y: Math.max(h * 0.30, Math.min(h - 178, hp.y)),
+  };
+}
+
+function updatePickupUi() {
+  const on = G.state === 'PICKUP_WAIT' && !PICKUP_ANIM.animating;
+  if (els.btnPickup) els.btnPickup.classList.toggle('hidden', !on);
+  if (els.prizeHit) els.prizeHit.classList.toggle('hidden', !on);
+  if (on) positionPickupUi();
+}
+
+function enterPickupWait() {
+  if (G.state === 'PICKUP_WAIT') return;
+  G.state = 'PICKUP_WAIT'; G.stateT = 0;
+  const a = G.attempt;
+  PICKUP_ANIM.active = true; PICKUP_ANIM.animating = false; PICKUP_ANIM.p = 0;
+  PICKUP_ANIM.type = (a && a.type) || (G.droppedDoll && G.droppedDoll.type) || null;
+  PICKUP_ANIM.dollId = G.droppedDoll ? G.droppedDoll.id : null;
+  restoreCamera();
+  updatePickupUi();
+  showToast('🎉 인형이 나왔어요! 👆 PRIZE 배출구 또는 [🤲 인형 꺼내기!]를 누르세요', 'good', 2400);
+  sfx('pickupReady'); vibrate([30, 40, 30]);
+  updateHud(); updateLiveHud();
+}
+
+function startPickupAnim() {
+  if (G.state !== 'PICKUP_WAIT' || PICKUP_ANIM.animating) return false;
+  PICKUP_ANIM.animating = true;
+  PICKUP_ANIM.p = 0;
+  PICKUP_ANIM.startAt = performance.now();
+  PICKUP_ANIM.endedAt = 0;
+  const t = PICKUP_ANIM.type;
+  if (els.handDollImg) {
+    els.handDollImg.src = t ? displayPhoto(t) : '';
+    els.handDollImg.alt = t ? displayShort(t) : '인형';
+  }
+  if (els.handGrab) els.handGrab.classList.remove('hidden');
+  if (els.btnPickup) els.btnPickup.classList.add('hidden');
+  if (els.prizeHit) els.prizeHit.classList.add('hidden');
+  applyPickupAnim(0);
+  sfx('pickup'); vibrate([25, 30, 45]);
+  try { requestAnimationFrame(tickPickupAnim); } catch (e) { finishPickupAnim(); }
+  return true;
+}
+
+function tickPickupAnim(now) {
+  if (!PICKUP_ANIM.animating) return;
+  const ms = (CONFIG.pickup && CONFIG.pickup.animMs) || 1000;
+  const p = Math.max(0, Math.min(1, (now - PICKUP_ANIM.startAt) / ms));
+  PICKUP_ANIM.p = p;
+  applyPickupAnim(p);
+  if (p >= 1) { finishPickupAnim(); return; }
+  requestAnimationFrame(tickPickupAnim);
+}
+
+function applyPickupAnim(p) {
+  const st = els.handStage;
+  if (!st) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  const C = CONFIG.pickup || { riseEnd: 0.3, moveEnd: 0.8 };
+  const from = PICKUP_ANIM.from || { x: w * 0.28, y: h * 0.62 };
+  const to = { x: w * 0.5, y: h * 0.42 };
+  const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+  const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+  const riseEnd = C.riseEnd || 0.30, moveEnd = C.moveEnd || 0.80;
+  const t1 = cl(p / riseEnd, 0, 1);
+  const t2 = cl((p - riseEnd) / Math.max(0.01, moveEnd - riseEnd), 0, 1);
+  const t3 = cl((p - moveEnd) / Math.max(0.01, 1 - moveEnd), 0, 1);
+  const e1 = easeOut(t1), e2 = easeInOut(t2);
+  const x = from.x + (to.x - from.x) * e2;
+  let y;
+  if (t2 <= 0) y = from.y + (1 - e1) * 210;
+  else y = from.y + (to.y - from.y) * e2 - Math.sin(Math.PI * t2) * 26;
+  let scale = 0.62 + 0.38 * e1;
+  scale += (1.12 - scale) * e2;
+  const pop = t3 > 0 ? Math.sin(Math.PI * t3) * 0.22 : 0;
+  scale += pop;
+  const rot = (1 - e1) * -10 + e2 * 5;
+  st.style.opacity = String(Math.min(1, t1 * 1.6));
+  st.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%) scale(${scale.toFixed(3)}) rotate(${rot.toFixed(2)}deg)`;
+  if (els.handSpark) els.handSpark.style.opacity = String(t3 > 0 ? Math.min(1, t3 * 1.8) : 0);
+  if (els.handDollImg) els.handDollImg.style.filter = t3 > 0
+    ? `drop-shadow(0 0 ${(10 + 18 * Math.sin(Math.PI * t3)).toFixed(1)}px rgba(255,225,130,.95))`
+    : '';
+}
+
+function finishPickupAnim() {
+  if (!PICKUP_ANIM.animating) return;
+  PICKUP_ANIM.animating = false;
+  PICKUP_ANIM.p = 1;
+  PICKUP_ANIM.endedAt = performance.now();
+  if (els.handGrab) els.handGrab.classList.add('hidden');
+  if (els.btnPickup) els.btnPickup.classList.add('hidden');
+  if (els.prizeHit) els.prizeHit.classList.add('hidden');
+  if (G.state === 'PICKUP_WAIT') enterResult(true);
+}
+
+function hidePickupUi() {
+  PICKUP_ANIM.active = false; PICKUP_ANIM.animating = false; PICKUP_ANIM.p = 0;
+  if (els.handGrab) els.handGrab.classList.add('hidden');
+  if (els.btnPickup) els.btnPickup.classList.add('hidden');
+  if (els.prizeHit) els.prizeHit.classList.add('hidden');
+}
+
 function enterResult(won) {
   if (G.state === 'RESULT') return;
   G.state = 'RESULT'; G.stateT = 0;
+  hidePickupUi();
   setTimingUI(false);
   const a = G.attempt;
   if (!a) return;
@@ -826,6 +990,7 @@ function enterResult(won) {
 
 function exitResult() {
   hideBanner();
+  hidePickupUi();
   for (const d of G.collectedDolls) {
     if (d.mesh) stage.scene.remove(d.mesh.group);
     sim.removeDoll(d);
@@ -850,6 +1015,7 @@ function setGolden(on) {
 // ─────────────────────────────────────────────────────────────────────────────
 function onDropPress() {
   ensureAudio();
+  if (G.state === 'PICKUP_WAIT') { startPickupAnim(); return; }
   if (G.state === 'IDLE' || G.state === 'MOVE_XZ') { startAttempt(); return; }
   const a = G.attempt;
   if (a && a.timingOpen && !a.doubleCatch && a.target && !a.slipped) { triggerDoubleCatch(); return; }
@@ -1199,12 +1365,13 @@ async function applyCustomVisual(type, img, view) {
   const offY = Math.max(-1, Math.min(1, view.offY == null ? 0 : view.offY));
   customView[type] = { zoom, offY };
   const edge = customEdge[type] || (customEdge[type] = extractEdgeColor(img));
-  const tex = makeCustomFaceTexture(img, type, { zoom, offY, edge });
-  setCustomFaceTexture(type, tex, { edge, zoom, offY });
+  // v4.4: 3D는 앞면 데칼이 아니라 '사진 통째로 봉제 쿠션 인형'으로 통째 교체 (refreshDollMesh)
+  setCustomFaceTexture(type, null);
   const portrait = makeCustomPortrait(img, type, { zoom, offY, edge });
   customPortraits[type] = portrait.toDataURL('image/jpeg', 0.9);
   try { customImgs[type] = await loadImage(customPortraits[type]); }
   catch (e) { delete customImgs[type]; }
+  refreshDollMesh(type);
 }
 function restoreCustomVisual(type) {
   delete customImgs[type];
@@ -1213,15 +1380,47 @@ function restoreCustomVisual(type) {
   delete customEdge[type];
   delete customView[type];
   setCustomFaceTexture(type, null);
-  refreshDollFace(type);
+  refreshDollMesh(type);
 }
-/** 지금 배치된(3D 씬에 있는) 모든 해당 타입 인형의 앞면 데칼을 즉시 교체 */
-function refreshDollFace(type) {
+/**
+ * v4.4: 지금 배치된(3D 씬에 있는) 모든 해당 타입 인형을 현재 설정에 맞게 즉시 교체
+ *  · 내 사진 있음 → 포토 쿠션 인형(photoPlush) / 없음 → 오리지널 인형(doll)
+ *  · 이미 포토 쿠션이면 앞면 텍스처만 갱신(확대·위치 슬라이더 실시간)
+ */
+function refreshDollMesh(type) {
   for (const d of sim.dolls) {
     if (d.type !== type || !d.mesh || !d.mesh.group) continue;
-    applyFaceToDollGroup(d.mesh.group, type);
+    const oldG = d.mesh.group;
+    const wantPlush = isCustomPhoto(type) && !!customRawImgs[type];
+    const isPlush = !!(oldG.userData && oldG.userData.photoPlush);
+    const rec = getCustom(type);
+    if (wantPlush && isPlush) {
+      const v = customView[type] || { zoom: rec ? rec.zoom : 1, offY: rec ? rec.offY : 0 };
+      const edge = customEdge[type] || extractEdgeColor(customRawImgs[type]);
+      updatePhotoPlushView(oldG, customRawImgs[type], { zoom: v.zoom, offY: v.offY, edge });
+      continue;
+    }
+    if (wantPlush === isPlush) {
+      // 둘 다 오리지널: 이름만 바뀐 경우 등은 얼굴 데칼만 현재 상태로
+      if (!wantPlush) applyFaceToDollGroup(oldG, type);
+      continue;
+    }
+    const newG = createDollGroup(type);
+    const sp = d.mesh.sparkle;
+    if (sp && sp.parent) sp.parent.remove(sp);
+    stage.scene.remove(oldG);
+    const px = oldG.position.x, py = oldG.position.y, pz = oldG.position.z;
+    const qx = oldG.quaternion.x, qy = oldG.quaternion.y, qz = oldG.quaternion.z, qw = oldG.quaternion.w;
+    disposeDollGroup(oldG);
+    if (sp) newG.add(sp);
+    newG.position.set(px, py, pz);
+    newG.quaternion.set(qx, qy, qz, qw);
+    stage.scene.add(newG);
+    d.mesh.group = newG;
   }
 }
+// v4.4 이전 이름 호환 — 데칼만 바꾸는 함수는 더 이상 쓰지 않는다
+function refreshDollFace(type) { refreshDollMesh(type); }
 function refreshCustomViews(type) {
   if (!els.customModal.classList.contains('hidden')) renderCustomModal();
   if (!els.bookModal.classList.contains('hidden')) renderBook();
@@ -1257,7 +1456,7 @@ function renderCustomModal() {
     return `<div class="custom-card rank-${info.rankKey} ${cust ? 'is-custom' : ''}" data-doll="${t}" data-custom="${cust ? '1' : '0'}">
       <div class="custom-preview">
         <img class="custom-photo" data-doll="${t}" src="${displayPhoto(t)}" alt="${escHtml(name)}" draggable="false">
-        <span class="custom-flag ${cust ? 'on' : ''}">${cust ? '📷 내 사진' : '오리지널'}</span>
+        <span class="custom-flag ${cust ? 'on' : ''}">${cust ? '📷 포토 쿠션 인형' : '오리지널'}</span>
         <span class="doll-rank doll-rank-badge">${info.rank} ${info.badge}</span>
       </div>
       <label class="custom-file-btn" for="customFile_${t}" data-doll="${t}" tabindex="0" role="button">
@@ -1265,7 +1464,10 @@ function renderCustomModal() {
       </label>
       <input type="file" accept="image/*" class="custom-file" id="customFile_${t}" data-doll="${t}" aria-label="${escHtml(info.short)} 사진 선택 — 앨범·사진첩에서 고르기">
       ${adjust}
-      <input type="text" class="custom-name" id="customName_${t}" data-doll="${t}" maxlength="${(CONFIG.custom && CONFIG.custom.nameMax) || 14}" value="${escHtml(name)}" placeholder="이름" aria-label="${escHtml(info.short)} 이름">
+      <div class="custom-name-row">
+        <label class="custom-name-tag" for="customName_${t}">✏️ 이름</label>
+        <input type="text" class="custom-name" id="customName_${t}" data-doll="${t}" maxlength="${(CONFIG.custom && CONFIG.custom.nameMax) || 14}" value="${escHtml(name)}" placeholder="이름 직접 입력" aria-label="${escHtml(info.short)} 이름 직접 입력" autocomplete="off" enterkeyhint="done">
+      </div>
       <button type="button" class="ghost-btn custom-restore" data-doll="${t}" ${(cust || named) ? '' : 'disabled'}>↩ 원래대로</button>
     </div>`;
   }).join('');
@@ -1299,14 +1501,12 @@ function applyCustomAdjustNow(type, patch, persist = false) {
   customView[type] = next;
   customEdge[type] = customEdge[type] || extractEdgeColor(img);
   const edge = customEdge[type];
-  const tex = makeCustomFaceTexture(img, type, { ...next, edge });
-  setCustomFaceTexture(type, tex, { ...next, edge });
   const portrait = makeCustomPortrait(img, type, { ...next, edge });
   customPortraits[type] = portrait.toDataURL('image/jpeg', 0.9);
   const pimg = new Image();
   pimg.onload = () => { customImgs[type] = pimg; };
   pimg.src = customPortraits[type];
-  refreshDollFace(type);
+  refreshDollMesh(type);
   updateCustomCardPreview(type);
   if (!els.bookModal.classList.contains('hidden')) renderBook();
   if (G.detailOpen && G.detailType === type) openDetail(type);
@@ -1339,10 +1539,9 @@ async function handleCustomFile(type, file) {
     const { dataUrl, width, height } = await processImageFile(file);
     const rec = await setCustomPhoto(type, dataUrl);
     await prepareCustomVisual(type, rec.dataUrl, { zoom: rec.zoom, offY: rec.offY });
-    refreshDollFace(type);
     refreshCustomViews(type);
-    setCustomToast(`✅ ${displayShort(type)}의 얼굴을 내 사진으로 바꿨어요! (${width}×${height} JPEG · 봉제 페더·천질감 적용 · 이 기기에만 저장)`);
-    showToast(`📷 ${displayShort(type)}에 내 사진을 씌웠어요!`, 'good', 1500);
+    setCustomToast(`✅ ${displayShort(type)}가 사진 그대로 봉제 쿠션 인형으로 변신! (${width}×${height} JPEG · 이 기기에만 저장)`);
+    showToast(`📷 ${displayShort(type)}가 포토 쿠션 인형이 됐어요!`, 'good', 1500);
     vibrate(30); screenShake(0.01, 0.14, 'custom'); sfx('win');
   } catch (e) {
     setCustomToast('❌ ' + (e && e.message ? e.message : '사진을 불러오지 못했어요'));
@@ -1353,9 +1552,16 @@ async function handleCustomFile(type, file) {
 async function handleCustomName(type, value) {
   try {
     await setCustomName(type, value);
+    refreshDollMesh(type);
     refreshCustomViews(type);
     setCustomToast(`✏️ 이름을 「${displayName(type)}」(으)로 저장했어요`);
   } catch (e) { setCustomToast('이름을 저장하지 못했어요'); }
+}
+// v4.4: 이름을 타이핑하는 동안에도 잠깐 멈추면 자동 저장(320ms)
+const nameTimers = {};
+function queueCustomName(type, value) {
+  clearTimeout(nameTimers[type]);
+  nameTimers[type] = setTimeout(() => { handleCustomName(type, value); }, 320);
 }
 
 async function handleCustomRestore(type) {
@@ -1376,7 +1582,7 @@ async function handleCustomRestoreAll() {
     delete customEdge[t];
     delete customView[t];
     setCustomFaceTexture(t, null);
-    refreshDollFace(t);
+    refreshDollMesh(t);
   }
   refreshCustomViews();
   if (left && left.total === 0) {
@@ -1570,6 +1776,9 @@ try {
   els.btnCustomRestoreAll.addEventListener('click', handleCustomRestoreAll);
   // v4.3: 🪞 셀카 버튼 — 탭 제스처로 getUserMedia (권한 거부·미지원이면 조용히 폴백)
   if (els.btnSelfie) els.btnSelfie.addEventListener('click', () => { toggleSelfie(); });
+  // v4.4: 🤲 인형 꺼내기 — 버튼 또는 PRIZE 배출구 영역 탭
+  if (els.btnPickup) els.btnPickup.addEventListener('click', () => { ensureAudio(); startPickupAnim(); });
+  if (els.prizeHit) els.prizeHit.addEventListener('click', () => { ensureAudio(); startPickupAnim(); });
   window.addEventListener('pagehide', () => { try { stopSelfieStream(); } catch (e) { /* ignore */ } });
   window.addEventListener('beforeunload', () => { try { stopSelfieStream(); } catch (e) { /* ignore */ } });
   els.customModal.addEventListener('pointerdown', (e) => { if (e.target === els.customModal) openCustom(false); });
@@ -1586,6 +1795,7 @@ try {
       try { t.value = ''; } catch (err) { /* ignore */ }
       if (file) handleCustomFile(doll, file);
     } else if (t.classList.contains('custom-name')) {
+      clearTimeout(nameTimers[t.dataset.doll]);
       handleCustomName(t.dataset.doll, t.value);
     } else if (t.classList.contains('custom-zoom')) {
       // v4.2: 확대 슬라이더 — 손을 떼면(change) 저장
@@ -1601,6 +1811,7 @@ try {
     if (!t || !t.classList) return;
     if (t.classList.contains('custom-zoom')) queueCustomAdjust(t.dataset.doll, { zoom: Number(t.value) }, false);
     else if (t.classList.contains('custom-offy')) queueCustomAdjust(t.dataset.doll, { offY: Number(t.value) }, false);
+    else if (t.classList.contains('custom-name')) queueCustomName(t.dataset.doll, t.value);
   });
   els.customGrid.addEventListener('click', (e) => {
     const b = e.target && e.target.closest ? e.target.closest('.custom-restore') : null;
@@ -1801,7 +2012,8 @@ function stepGame(H) {
         }
         if (a && a.slipPhase === 'swing' && a.slipDelay != null && !a.slipped && !a.doubleCatch && G.stateT >= a.slipDelay) doSlip();
         const dd = G.droppedDoll;
-        if (dd && !dd.collected && sim.isInChute(dd)) { collectDoll(dd); enterResult(true); break; }
+        // v4.4: 구멍 아래로 빠지면 바로 결과 모달이 아니라 PICKUP_WAIT — 배출구/🤲 버튼을 눌러 손으로 꺼낸다
+        if (dd && !dd.collected && sim.isInChute(dd)) { collectDoll(dd); enterPickupWait(); break; }
         if (a && a.slipped && G.stateT - a.slipT > 0.45) { enterResult(false); break; }
         if (G.swingPhaseT > 2.7) {
           if (G.dropInfo && dd) G.dropInfo.dollAtTimeout = [+dd.body.position.x.toFixed(3), +dd.body.position.y.toFixed(3), +dd.body.position.z.toFixed(3)];
@@ -1810,6 +2022,13 @@ function stepGame(H) {
           break;
         }
       }
+      break;
+    }
+    case 'PICKUP_WAIT': {
+      // v4.4: 인형이 배출구에 나와 손을 기다리는 상태 — 사용자가 PRIZE 배출구/🤲 버튼을 누를 때까지 대기
+      sim.updateCarriage(H, { type: 'lock' });
+      sim.updatePendulum(H, CONFIG.pendulum.dampingAim);
+      sim.updateClawOpen(H);
       break;
     }
     case 'RESULT': {
@@ -1870,6 +2089,7 @@ function computeLeanInfo() {
 let lastVisualClock = 0;
 function updateVisuals(dt) {
   computeLeanInfo();
+  if (G.state === 'PICKUP_WAIT' && !PICKUP_ANIM.animating) positionPickupUi();
   stage.syncClaw(sim.claw, G.clock);
   stage.update(dt, sim.claw, G.clock);
   updateLiveHud();
@@ -1986,6 +2206,8 @@ window.__t010 = {
       swing: { phase: G.swingPhase, t: +G.swingPhaseT.toFixed(2), released: G.released, dropped: G.droppedDoll ? G.droppedDoll.id : null,
                droppedPos: G.droppedDoll ? [+G.droppedDoll.body.position.x.toFixed(3), +G.droppedDoll.body.position.y.toFixed(3), +G.droppedDoll.body.position.z.toFixed(3)] : null },
       dropInfo: G.dropInfo, attachInfo: G.attachInfo,
+      pickup: { waiting: G.state === 'PICKUP_WAIT', animating: PICKUP_ANIM.animating, p: +PICKUP_ANIM.p.toFixed(3), type: PICKUP_ANIM.type,
+                btnVisible: !!(els.btnPickup && !els.btnPickup.classList.contains('hidden')), prizeVisible: !!(els.prizeHit && !els.prizeHit.classList.contains('hidden')), handVisible: !!(els.handGrab && !els.handGrab.classList.contains('hidden')) },
       feel: sim.feelSnapshot(),
       dollList: sim.snapshotDolls(),
       timingOpen, banner: els.banner.classList.contains('show') ? els.banner.querySelector('.banner-title').textContent : null,
@@ -2066,6 +2288,66 @@ window.__t010 = {
   setCamera(mode) { setCameraMode(mode, true); },
   freeView(pos, target, fov = 44) { stage.rig.setFree(pos, target, fov); markChip(''); },
   skipResult() { if (G.state === 'RESULT') exitResult(); },
+  // ── v4.4 debug API (PICKUP_WAIT · 손 꺼내기 · 아크릴 가드 · 포토 쿠션 인형) ──
+  pickupInfo() {
+    const rect = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
+      return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), visible: !el.classList.contains('hidden') && s.display !== 'none', text: el.textContent.replace(/\s+/g, ' ').trim(), fontSize: s.fontSize, animation: s.animationName, zIndex: s.zIndex };
+    };
+    const hs = els.handStage ? getComputedStyle(els.handStage) : null;
+    const hr = els.handStage ? els.handStage.getBoundingClientRect() : null;
+    return {
+      state: G.state, active: PICKUP_ANIM.active, animating: PICKUP_ANIM.animating, p: +PICKUP_ANIM.p.toFixed(3), type: PICKUP_ANIM.type, dollId: PICKUP_ANIM.dollId,
+      animMs: (CONFIG.pickup && CONFIG.pickup.animMs) || 1000,
+      durationMs: PICKUP_ANIM.endedAt ? Math.round(PICKUP_ANIM.endedAt - PICKUP_ANIM.startAt) : null,
+      btn: rect(els.btnPickup), prize: rect(els.prizeHit), hand: rect(els.handGrab),
+      handStage: hs ? { opacity: hs.opacity, transform: hs.transform } : null,
+      handRect: hr ? { cx: Math.round(hr.left + hr.width / 2), cy: Math.round(hr.top + hr.height / 2), w: Math.round(hr.width), h: Math.round(hr.height), left: Math.round(hr.left), top: Math.round(hr.top) } : null,
+      handDollSrc: els.handDollImg ? (els.handDollImg.src || '').slice(0, 40) : null,
+      handDollNatural: els.handDollImg ? [els.handDollImg.naturalWidth, els.handDollImg.naturalHeight] : null,
+      handSvgPresent: !!(els.handGrab && els.handGrab.querySelector('svg.hand-svg')),
+      bannerVisible: els.banner.classList.contains('show'),
+      from: { ...PICKUP_ANIM.from }, prizePos: { ...PICKUP_ANIM.prizePos },
+      viewport: [window.innerWidth, window.innerHeight],
+    };
+  },
+  startPickup() { ensureAudio(); return startPickupAnim(); },
+  finishPickup() { if (G.state === 'PICKUP_WAIT' && !PICKUP_ANIM.animating) { PICKUP_ANIM.animating = true; finishPickupAnim(); } return this.snapshot(); },
+  photoPlushInfo(type) {
+    const groups = sim.dolls.filter((d) => d.type === type && d.mesh && d.mesh.group);
+    const g0 = groups[0] ? groups[0].mesh.group : null;
+    return {
+      count: groups.length,
+      kinds: groups.map((d) => (d.mesh.group.userData && d.mesh.group.userData.photoPlush ? 'photoPlush' : 'original')),
+      groupNames: groups.map((d) => d.mesh.group.name),
+      info: g0 ? getPhotoPlushInfo(g0) : null,
+      sparkleAttached: groups.map((d) => !!(d.mesh.sparkle && d.mesh.sparkle.parent === d.mesh.group)),
+    };
+  },
+  guardPhysics() { return sim.guardPhysicsInfo(); },
+  guardState() { return stage.guardInfo(); },
+  projectWorld(x, y, z) { return stage.projectWorld(x, y, z); },
+  plushFrontStats(type) {
+    const g = sim.dolls.find((d) => d.type === type && d.mesh && d.mesh.group && d.mesh.group.userData.photoPlush);
+    if (!g) return null;
+    let body = null;
+    g.mesh.group.traverse((o) => { if (o.isMesh && o.userData && o.userData.photoPlush) body = o; });
+    const tex = body && body.material && body.material[4] && body.material[4].map;
+    if (!tex || !tex.image || typeof tex.image.getContext !== 'function') return null;
+    const c = tex.image, W = c.width, H = c.height;
+    const cg = c.getContext('2d');
+    const d = cg.getImageData(0, 0, W, H).data;
+    const at = (x, y) => { const i = (Math.round(y) * W + Math.round(x)) * 4; return [d[i], d[i + 1], d[i + 2], d[i + 3]]; };
+    const lum = (x, y) => { const p = at(x, y); return 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]; };
+    let s = 0, s2 = 0, n = 0;
+    for (let y = H / 2 - 32; y < H / 2 + 32; y++) for (let x = W / 2 - 32; x < W / 2 + 32; x++) { const L = lum(x, y); s += L; s2 += L * L; n++; }
+    const mean = s / n, std = Math.sqrt(Math.max(0, s2 / n - mean * mean));
+    return {
+      w: W, h: H, name: tex.name, zoom: tex.userData && tex.userData.zoom, offY: tex.userData && tex.userData.offY,
+      corner: at(3, 3), center: at(W / 2, H / 2), lumStd: +std.toFixed(2), edge: tex.userData && tex.userData.edge,
+    };
+  },
   openBook(open) { openBook(open); },
   refillCoins() { refillCoins(); },
   resetSave() { resetSave(); },
@@ -2098,6 +2380,7 @@ window.__t010 = {
         photoHead: displayPhoto(t).slice(0, 30),
       }])),
       decals,
+      meshKinds: Object.fromEntries(DOLL_ORDER.map((t) => { const d = sim.dolls.find((x) => x.type === t && x.mesh && x.mesh.group); return [t, d ? (d.mesh.group.userData && d.mesh.group.userData.photoPlush ? 'photoPlush' : 'original') : null]; })),
       customImgs: Object.keys(customImgs),
       // v4.2: 봉제 얼굴 조정 상태
       views: Object.fromEntries(DOLL_ORDER.map((t) => [t, customView[t] ? { zoom: +customView[t].zoom.toFixed(2), offY: +customView[t].offY.toFixed(2) } : null])),

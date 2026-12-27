@@ -751,3 +751,108 @@ body.has-inapp .info-fab { top: calc(142px + env(safe-area-inset-top)); }
   overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; opacity: 0;
   pointer-events: none;
 }
+
+
+/* ══════════════════════════════════════════════════════════════════
+   T-010 v4.4 — 아크릴 가드 · 집게 높이 2배 · 🤲 인형 꺼내기(PICKUP_WAIT) ·
+   내 사진 통째로 봉제 쿠션 인형 · 이름 직접 수정 · 상단 중앙 큰 내 사진 버튼
+   ══════════════════════════════════════════════════════════════════ */
+
+/* ── 📷 내 사진으로 인형 만들기 — 상단 중앙의 크고 눈에 확 띄는 버튼 ── */
+.custom-fab {
+  right: auto; left: 50%; transform: translateX(-50%);
+  top: calc(148px + env(safe-area-inset-top));
+  height: 46px; padding: 0 16px 0 14px; gap: 7px; font-size: 14px; letter-spacing: -.1px;
+  color: #fff; text-shadow: 0 1px 3px rgba(0, 36, 52, .65);
+  border: 2px solid #b9fbff;
+  background: linear-gradient(180deg, #3fe9ff 0%, #0fa9d8 55%, #2853b8 100%);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .5), 0 0 22px rgba(0, 240, 255, .65);
+  z-index: 5;
+}
+.custom-fab:active { transform: translateX(-50%) scale(.96); }
+.custom-fab .cf-ico { font-size: 18px; }
+.custom-fab .cf-new {
+  font-size: 10px; font-weight: 900; padding: 2px 7px; border-radius: 999px;
+  background: #ffd23f; color: #3a2600; letter-spacing: .2px; text-shadow: none;
+}
+body.has-inapp .custom-fab { top: calc(186px + env(safe-area-inset-top)); }
+@media (max-width: 350px) { .custom-fab { font-size: 12.5px; padding: 0 10px; height: 44px; } }
+
+/* ── 토스트는 내 사진 버튼 아래로 ── */
+.toast { top: calc(206px + env(safe-area-inset-top)); }
+body.has-inapp .toast { top: calc(244px + env(safe-area-inset-top)); }
+@media (min-width: 760px) { .toast { top: calc(206px + env(safe-area-inset-top)); } }
+
+/* ── 모달 안내: 카톡·인앱 브라우저 1줄 ── */
+.custom-inapp-guide {
+  flex: 0 0 auto; margin: 0 0 8px; padding: 4px 9px; border-radius: 9px;
+  font-size: 10.5px; font-weight: 700; line-height: 1.4; word-break: keep-all; text-align: center;
+  color: rgba(255, 255, 255, .86); background: rgba(255, 255, 255, .07); border: 1px dashed rgba(255, 255, 255, .3);
+}
+
+/* ── ✏️ 이름 직접 입력 칸 ── */
+.custom-name-row { display: flex; align-items: center; gap: 5px; }
+.custom-name-tag { flex: 0 0 auto; font-size: 10px; font-weight: 900; color: #ffe27a; white-space: nowrap; padding: 0 2px; cursor: pointer; }
+.custom-name-row .custom-name { flex: 1 1 auto; min-width: 0; text-align: left; }
+.custom-name { height: 34px; font-size: 13px; }
+
+/* ── 🤲 인형 꺼내기 버튼 (PICKUP_WAIT) — 크고 반짝이는 금빛 버튼 ── */
+.pickup-btn {
+  position: absolute; left: 60%; bottom: calc(202px + env(safe-area-inset-bottom));
+  z-index: 12; pointer-events: auto; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: 58px; padding: 0 22px 0 16px; border-radius: 999px;
+  border: 2.5px solid #fff6c2; color: #3a2200;
+  background: radial-gradient(circle at 30% 18%, #fff8cf 0%, #ffd94a 32%, #ffa30a 72%, #c96a00 100%);
+  font-size: 19px; font-weight: 900; letter-spacing: -.3px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, .55), 0 0 34px rgba(255, 210, 63, .9), inset 0 -5px 10px rgba(120, 70, 0, .3);
+  animation: pickupPulse 1.05s ease-in-out infinite;
+  transform: translateX(-50%);
+}
+.pickup-btn .pb-ico { font-size: 26px; animation: pickupIco 0.9s ease-in-out infinite; }
+@keyframes pickupPulse {
+  0%, 100% { box-shadow: 0 12px 30px rgba(0, 0, 0, .55), 0 0 24px rgba(255, 210, 63, .75), inset 0 -5px 10px rgba(120, 70, 0, .3); filter: brightness(1); }
+  50% { box-shadow: 0 12px 34px rgba(0, 0, 0, .55), 0 0 54px rgba(255, 228, 120, 1), inset 0 -5px 10px rgba(120, 70, 0, .3); filter: brightness(1.12); }
+}
+@keyframes pickupIco {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-3px) scale(1.16); }
+}
+.pickup-btn:active { filter: brightness(.95); }
+
+/* ── 하단 PRIZE 배출구 직접 탭 핫스팟 ── */
+.prize-hit {
+  position: absolute; left: 0; top: 0; transform: translate(-50%, -50%);
+  z-index: 11; pointer-events: auto;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  width: 118px; height: 60px; padding: 0; border-radius: 15px;
+  border: 2.5px solid #7ff4ff; background: rgba(8, 20, 42, .78);
+  color: #eaffff; font-weight: 900;
+  box-shadow: 0 0 0 3px rgba(0, 240, 255, .18), 0 0 26px rgba(0, 240, 255, .75);
+  animation: prizePulse 1.0s ease-in-out infinite;
+  -webkit-tap-highlight-color: transparent;
+}
+.prize-hit .ph-prize { font-size: 20px; letter-spacing: 2px; color: #ffe27a; text-shadow: 0 0 12px rgba(255, 210, 63, .95); }
+.prize-hit .ph-tap { font-size: 11.5px; color: #9df4ff; }
+.prize-hit:active { transform: translate(-50%, -50%) scale(.95); }
+@keyframes prizePulse {
+  0%, 100% { box-shadow: 0 0 0 3px rgba(0, 240, 255, .15), 0 0 18px rgba(0, 240, 255, .55); }
+  50% { box-shadow: 0 0 0 4px rgba(0, 240, 255, .35), 0 0 38px rgba(0, 240, 255, .95); }
+}
+
+/* ── 손 애니메이션 오버레이 (배출구에서 쓱 올라와 인형을 들어 올림) ── */
+.hand-grab { position: absolute; inset: 0; z-index: 26; pointer-events: none; overflow: hidden; }
+.hand-stage {
+  position: absolute; left: 0; top: 0; width: 220px; height: 310px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  opacity: 0; will-change: transform, opacity;
+  filter: drop-shadow(0 16px 26px rgba(0, 0, 0, .55));
+}
+.hand-doll {
+  width: 134px; height: 178px; object-fit: cover; border-radius: 22px;
+  border: 3px solid #ffffff; background: #120d30;
+  box-shadow: 0 0 0 4px rgba(255, 210, 63, .55), 0 10px 24px rgba(0, 0, 0, .5);
+  margin-bottom: -36px; position: relative; z-index: 1;
+}
+.hand-svg { width: 200px; height: 175px; display: block; position: relative; z-index: 2; }
+.hand-spark { position: absolute; top: -18px; left: 50%; transform: translateX(-50%); font-size: 32px; opacity: 0; transition: opacity .12s; }

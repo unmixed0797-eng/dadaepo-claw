@@ -8,6 +8,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { CONFIG } from './config.js';
 
 export const DOLL_INFO = {
@@ -363,40 +364,283 @@ export function makeCustomFaceTexture(img, type, opts = {}) {
 }
 
 /**
- * v4.2: 컬렉션 카드·상세 뷰어·획득 모달·포토카드용 '봉제 초상' 캔버스(384×512).
- *  인형 몸통 색 × 사진 가장자리 색 자동 틴트 배경(벨보아 결) 위에 원형 페더 얼굴 패치를 얹는다.
+ * v4.4: 컬렉션 카드·상세 뷰어·획득 모달·포토카드용 '포토 쿠션 봉제인형' 초상(384×512).
+ *  내 사진이 통째로 둥근 쿠션 봉제인형이 된 모습 그대로 — 둥근 사각형 사진 + 흰 박음질 테두리 +
+ *  가장자리 색 봉제 천 테두리 + 윗부분 금속 키링 고리 + 벨보아 천 질감.
  */
 export function makeCustomPortrait(img, type, opts = {}) {
   const W = FACE_W, H = FACE_H;
+  const P = (CONFIG.custom && CONFIG.custom.plush) || { w: 0.44, h: 0.58, d: 0.15 };
+  const c = makeProcCanvas(W, H);
+  const g = c._ctx;
+  const edge = opts.edge || extractEdgeColor(img);
+  const up = (v, d) => Math.max(0, Math.min(255, v + d));
+  // ① 배경 — 가장자리 색 봉제 천 (밝은 중심 → 어두운 가장자리) + 벨보아 결
+  const grd = g.createRadialGradient(W * 0.42, H * 0.34, W * 0.05, W / 2, H / 2, H * 0.72);
+  grd.addColorStop(0.00, `rgb(${up(edge[0], 40)},${up(edge[1], 40)},${up(edge[2], 40)})`);
+  grd.addColorStop(0.55, `rgb(${edge[0]},${edge[1]},${edge[2]})`);
+  grd.addColorStop(1.00, `rgb(${up(edge[0], -52)},${up(edge[1], -52)},${up(edge[2], -52)})`);
+  g.fillStyle = grd; g.fillRect(0, 0, W, H);
+  g.save(); g.globalAlpha = 0.8; g.fillStyle = g.createPattern(getPlushFabricCanvas(), 'repeat'); g.fillRect(0, 0, W, H); g.restore();
+
+  // ② 쿠션 (가로 292 × 세로 388 = 3:4) — 사진 앞면 텍스처를 그대로 넣는다
+  const cw = 288, ch = 384, cx = (W - cw) / 2, cy = 86;
+  const rr = 46;
+  // 금속 키링 고리 (쿠션 위)
+  const ringCx = W / 2, ringCy = cy - 30, ringR = 20;
+  g.save();
+  g.lineWidth = 7; g.strokeStyle = '#e6edf7'; g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 6;
+  g.beginPath(); g.arc(ringCx, ringCy, ringR, 0, Math.PI * 2); g.stroke();
+  g.lineWidth = 2.4; g.strokeStyle = '#9fb0c8'; g.beginPath(); g.arc(ringCx, ringCy, ringR + 1.5, 0.2, Math.PI * 0.9); g.stroke();
+  g.restore();
+  // 천 고리 (엣지 색)
+  g.save();
+  g.fillStyle = `rgb(${up(edge[0], 14)},${up(edge[1], 14)},${up(edge[2], 14)})`;
+  g.shadowColor = 'rgba(0,0,0,.4)'; g.shadowBlur = 8;
+  g.beginPath(); g.ellipse(W / 2, cy + 3, 26, 16, 0, 0, Math.PI * 2); g.fill();
+  g.restore();
+  // 쿠션 그림자
+  g.save(); g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = 26; g.shadowOffsetY = 12;
+  g.fillStyle = `rgb(${up(edge[0], -30)},${up(edge[1], -30)},${up(edge[2], -30)})`;
+  roundRectCanvas(g, cx, cy, cw, ch, rr); g.fill();
+  g.restore();
+  // 옆면 두께(봉제 천 테두리) 10px
+  g.save();
+  g.fillStyle = `rgb(${up(edge[0], -12)},${up(edge[1], -12)},${up(edge[2], -12)})`;
+  roundRectCanvas(g, cx - 7, cy - 4, cw + 14, ch + 12, rr + 6); g.fill();
+  g.restore();
+  // 앞면 사진 (둥근 사각형 클립)
+  const frontTex = makePhotoPlushTexture(img, type, { zoom: opts.zoom, offY: opts.offY, edge });
+  g.save();
+  roundRectCanvas(g, cx, cy, cw, ch, rr); g.clip();
+  g.drawImage(frontTex.image, cx, cy, cw, ch);
+  g.restore();
+  try { frontTex.dispose(); } catch (e) { /* ignore */ }
+  // 흰 박음질 테두리
+  g.save();
+  g.strokeStyle = 'rgba(255,255,255,.92)'; g.lineWidth = 3.2; g.setLineDash([8, 6]); g.lineJoin = 'round';
+  roundRectCanvas(g, cx + 9, cy + 9, cw - 18, ch - 18, rr * 0.78); g.stroke();
+  g.restore();
+  // 작은 무게감 그라데이션 (아래쪽 어둡게)
+  const sh = g.createLinearGradient(0, cy, 0, cy + ch);
+  sh.addColorStop(0, 'rgba(255,255,255,0.06)'); sh.addColorStop(0.6, 'rgba(0,0,0,0)'); sh.addColorStop(1, 'rgba(8,6,26,0.22)');
+  g.save(); roundRectCanvas(g, cx, cy, cw, ch, rr); g.clip(); g.fillStyle = sh; g.fillRect(cx, cy, cw, ch); g.restore();
+  return c;
+}
+
+function roundRectCanvas(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  v4.4: 내 사진 → 사진 통째로 '포토 쿠션 봉제인형' (원래 몸통 메시 대신 통째로 교체)
+//   · 앞면: 사진 전체가 크고 선명하게 (둥근 모서리 + 흰 봉제 박음질 테두리 + 은은한 벨보아 천 질감)
+//   · 옆면·뒷면: 사진 테두리 평균색의 부드러운 단색 봉제 천
+//   · 윗부분: 천 고리 + 금속 키링 고리(실버 체인 느낌)
+//   · 물리 충돌체는 기존 인형 구(반지름 0.26~0.275) 그대로 — main.js attachMesh 참고
+// ─────────────────────────────────────────────────────────────────────────────
+/** 내 사진(384×512) + {zoom, offY, edge} → 포토 쿠션 앞면 텍스처(512×683) */
+export function makePhotoPlushTexture(img, type, opts = {}) {
+  const P = (CONFIG.custom && CONFIG.custom.plush) || { texW: 512, texH: 683 };
+  const W = P.texW || 512, H = P.texH || 683;
   const C = CONFIG.custom || {};
   const c = makeProcCanvas(W, H);
   const g = c._ctx;
   const edge = opts.edge || extractEdgeColor(img);
-  const baseRgb = DOLL_FABRIC_RGB[type] || [240, 240, 245];
-  const mix = C.portraitMix == null ? 0.72 : C.portraitMix;
-  const bg = baseRgb.map((v, i) => Math.round(v * (1 - mix) + edge[i] * mix));
-  const up = (v, d) => Math.max(0, Math.min(255, v + d));
-  // ① 봉제 몸통 배경
-  const grd = g.createRadialGradient(W * 0.42, H * 0.32, W * 0.05, W / 2, H / 2, H * 0.74);
-  grd.addColorStop(0.00, `rgb(${up(bg[0], 26)},${up(bg[1], 26)},${up(bg[2], 26)})`);
-  grd.addColorStop(0.55, `rgb(${bg[0]},${bg[1]},${bg[2]})`);
-  grd.addColorStop(1.00, `rgb(${up(bg[0], -46)},${up(bg[1], -46)},${up(bg[2], -46)})`);
-  g.fillStyle = grd; g.fillRect(0, 0, W, H);
-  // ② 배경 위 천 질감
-  g.save(); g.globalAlpha = 0.85;
-  g.fillStyle = g.createPattern(getPlushFabricCanvas(), 'repeat');
-  g.fillRect(0, 0, W, H);
-  g.restore();
-  // ③ 원형 페더 얼굴 패치
-  const face = makeProcCanvas(W, H);
-  drawPlushFace(face, img, type, { ...opts, edge });
+  const ec = `${edge[0]},${edge[1]},${edge[2]}`;
+  const zoom = Math.max(C.zoomMin || 1, Math.min(C.zoomMax || 2.2, opts.zoom == null ? 1 : opts.zoom));
+  const offY = Math.max(-1, Math.min(1, opts.offY == null ? 0 : opts.offY));
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+  // ① 배경 = 가장자리 색 봉제 천 (둥근 모서리 바깥)
+  g.fillStyle = `rgb(${ec})`; g.fillRect(0, 0, W, H);
+  g.save(); g.globalAlpha = 0.55; g.fillStyle = g.createPattern(getPlushFabricCanvas(), 'repeat'); g.fillRect(0, 0, W, H); g.restore();
+  // ② 사진 — 둥근 모서리 사각형 안에 꽉 차게 (확대·위치 반영)
+  const pad = Math.round(W * 0.026);
+  const rr = Math.round(W * 0.105);
   g.save();
-  g.shadowColor = 'rgba(0,0,0,0.38)'; g.shadowBlur = 18; g.shadowOffsetY = 6;
-  g.drawImage(face, 0, 0);
+  roundRectCanvas(g, pad, pad, W - pad * 2, H - pad * 2, rr); g.clip();
+  const iw = img.naturalWidth || img.width || W, ih = img.naturalHeight || img.height || H;
+  const base = Math.max((W - pad * 2) / iw, (H - pad * 2) / ih);
+  const sc = base * zoom;
+  const dw = iw * sc, dh = ih * sc;
+  const dx = W / 2 - dw / 2;
+  const dy = H / 2 - dh / 2 + offY * H * (C.offYShift || 0.32);
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+  g.drawImage(img, dx, dy, dw, dh);
+  // ③ 은은한 벨보아 천 질감 (사진 선명도 유지 18%)
+  g.globalAlpha = 0.18; g.fillStyle = g.createPattern(getPlushFabricCanvas(), 'repeat'); g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+  // ④ 앞면 볼록 쿠션 음영 (위 왼쪽 하이라이트 + 가장자리·아래쪽 은은한 음영)
+  const hl = g.createLinearGradient(0, 0, W, H);
+  hl.addColorStop(0.00, 'rgba(255,255,255,0.20)'); hl.addColorStop(0.32, 'rgba(255,255,255,0.05)');
+  hl.addColorStop(0.62, 'rgba(0,0,0,0)'); hl.addColorStop(1.00, 'rgba(8,6,26,0.22)');
+  g.fillStyle = hl; g.fillRect(0, 0, W, H);
+  const edgeSh = g.createRadialGradient(W / 2, H / 2, W * 0.34, W / 2, H / 2, H * 0.60);
+  edgeSh.addColorStop(0, 'rgba(0,0,0,0)'); edgeSh.addColorStop(1, 'rgba(8,6,26,0.24)');
+  g.fillStyle = edgeSh; g.fillRect(0, 0, W, H);
   g.restore();
-  g.drawImage(face, 0, 0);
-  return c;
+  // ⑤ 흰색 봉제 박음질 테두리 (안쪽 점선 + 바깥 실선)
+  g.save(); g.lineJoin = 'round'; g.lineCap = 'round';
+  const inset = pad + Math.round(W * 0.036);
+  g.strokeStyle = 'rgba(255,255,255,0.94)'; g.lineWidth = Math.max(3, W * 0.013);
+  g.setLineDash([W * 0.036, W * 0.026]); g.shadowColor = 'rgba(0,0,0,.4)'; g.shadowBlur = 5;
+  roundRectCanvas(g, inset, inset, W - inset * 2, H - inset * 2, rr * 0.8); g.stroke();
+  g.setLineDash([]); g.shadowBlur = 0; g.lineWidth = Math.max(2, W * 0.007); g.strokeStyle = 'rgba(255,255,255,0.6)';
+  roundRectCanvas(g, pad + 1, pad + 1, W - pad * 2 - 2, H - pad * 2 - 2, rr); g.stroke();
+  g.restore();
+  g.globalCompositeOperation = 'source-over';
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  t.name = 'photoPlushTex:' + type;
+  t.needsUpdate = true;
+  t.userData = { edge, zoom, offY, type };
+  return t;
 }
+
+const _photoPlushSideColor = (edge, add = 0.10) => {
+  const r = edge[0] + (255 - edge[0]) * add, g = edge[1] + (255 - edge[1]) * add, b = edge[2] + (255 - edge[2]) * add;
+  return new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+};
+
+/** v4.4: 사진 통째로 봉제 쿠션 인형 3D 그룹 (원형 인형 몸통 대신 교체) */
+export function buildPhotoPlushMesh(type, img, opts = {}) {
+  const P = (CONFIG.custom && CONFIG.custom.plush) || { w: 0.44, h: 0.58, d: 0.15, corner: 0.07, centerY: 0.02 };
+  const edge = opts.edge || extractEdgeColor(img);
+  const tex = makePhotoPlushTexture(img, type, { zoom: opts.zoom, offY: opts.offY, edge });
+  const cy = P.centerY != null ? P.centerY : 0.02;
+
+  // 앞면 재질 — 사진 (어두운 캐비닛에서도 선명하게 은은한 자체 발광 0.22)
+  const frontMat = new THREE.MeshStandardMaterial({
+    map: tex, roughness: 0.82, metalness: 0.0,
+    emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.22,
+  });
+  frontMat.name = 'photoPlushFrontMat:' + type;
+  frontMat.userData.own = true;
+  // 옆면·뒷면 — 가장자리 평균색 봉제 천 (벨보아 결)
+  const sideMat = new THREE.MeshPhysicalMaterial({
+    color: _photoPlushSideColor(edge, 0.10), roughness: 0.9, metalness: 0,
+    sheen: 0.55, sheenRoughness: 0.7, sheenColor: 0xffffff,
+    bumpMap: getVelboaBump(), bumpScale: 0.006,
+  });
+  sideMat.name = 'photoPlushSideMat:' + type; sideMat.userData.own = true;
+  const backMat = sideMat.clone();
+  backMat.name = 'photoPlushBackMat:' + type; backMat.userData.own = true;
+  backMat.color = _photoPlushSideColor(edge, 0.02);
+
+  const body = new THREE.Mesh(
+    new RoundedBoxGeometry(P.w, P.h, P.d, 5, P.corner || 0.07),
+    [sideMat, sideMat, sideMat, sideMat, frontMat, backMat]
+  );
+  body.name = 'photoPlushBody:' + type;
+  body.position.y = cy;
+  body.castShadow = true; body.receiveShadow = true;
+  body.userData.photoPlush = true;
+
+  const group = new THREE.Group();
+  group.name = 'photoPlush:' + type;
+  group.userData.dollType = type;
+  group.userData.photoPlush = true;
+  group.add(body);
+
+  // 윗부분 장식 — 천 고리 + 금속 키링 고리 + 짧은 체인 링
+  const topY = cy + P.h / 2;
+  const loopMat = new THREE.MeshPhysicalMaterial({
+    color: _photoPlushSideColor(edge, 0.16), roughness: 0.92, metalness: 0, sheen: 0.5, sheenRoughness: 0.75,
+    bumpMap: getVelboaBump(), bumpScale: 0.004,
+  });
+  loopMat.name = 'photoPlushLoopMat:' + type; loopMat.userData.own = true;
+  const loop = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.013, 10, 22), loopMat);
+  loop.position.set(0, topY + 0.016, 0);
+  loop.name = 'photoPlushLoop'; loop.castShadow = true;
+  group.add(loop);
+  const ringMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f2, metalness: 0.95, roughness: 0.22, emissive: 0x2a3a4d, emissiveIntensity: 0.18,
+  });
+  ringMat.name = 'photoPlushRingMat:' + type; ringMat.userData.own = true;
+  const R = P.ring || { r: 0.042, tube: 0.009 };
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(R.r, R.tube, 10, 26), ringMat);
+  ring.position.set(0, topY + 0.060, 0);
+  ring.name = 'photoPlushRing'; ring.castShadow = true;
+  group.add(ring);
+  const chain = new THREE.Mesh(new THREE.TorusGeometry(R.r * 0.62, R.tube * 0.8, 8, 20), ringMat);
+  chain.position.set(0.012, topY + 0.060 + R.r * 0.62 * 1.62, 0.004);
+  chain.rotation.y = 0.55;
+  chain.name = 'photoPlushChain'; chain.castShadow = true;
+  group.add(chain);
+
+  group.userData.plushInfo = {
+    edge, zoom: tex.userData.zoom, offY: tex.userData.offY,
+    w: P.w, h: P.h, d: P.d, texName: tex.name,
+  };
+  return group;
+}
+
+/** v4.4: 이미 씬에 있는 포토 쿠션 인형의 앞면 텍스처만 갱신 (확대·위치 슬라이더 실시간 반영) */
+export function updatePhotoPlushView(group, img, opts = {}) {
+  if (!group || !group.userData || !group.userData.photoPlush) return false;
+  let body = null;
+  group.traverse((o) => { if (o.isMesh && o.userData && o.userData.photoPlush) body = o; });
+  if (!body || !Array.isArray(body.material)) return false;
+  const type = group.userData.dollType;
+  const front = body.material[4];
+  const old = front.map;
+  const tex = makePhotoPlushTexture(img, type, opts);
+  front.map = tex; front.emissiveMap = tex; front.needsUpdate = true;
+  if (old && old !== tex) { try { old.dispose(); } catch (e) { /* ignore */ } }
+  group.userData.plushInfo = { ...(group.userData.plushInfo || {}), edge: tex.userData.edge, zoom: tex.userData.zoom, offY: tex.userData.offY, texName: tex.name };
+  return true;
+}
+
+/** v4.4: 포토 쿠션 인형 그룹 검수용 정보 */
+export function getPhotoPlushInfo(group) {
+  if (!group || !group.userData || !group.userData.photoPlush) return null;
+  let body = null, ring = null, loop = null, chain = null;
+  group.traverse((o) => {
+    if (!o.name) return;
+    if (o.name.startsWith('photoPlushBody')) body = o;
+    else if (o.name === 'photoPlushRing') ring = o;
+    else if (o.name === 'photoPlushLoop') loop = o;
+    else if (o.name === 'photoPlushChain') chain = o;
+  });
+  const box = new THREE.Box3().setFromObject(group);
+  const size = new THREE.Vector3(); box.getSize(size);
+  let localSize = null;
+  if (body && body.geometry) {
+    body.geometry.computeBoundingBox();
+    const lb = body.geometry.boundingBox;
+    if (lb) localSize = { w: +(lb.max.x - lb.min.x).toFixed(3), h: +(lb.max.y - lb.min.y).toFixed(3), d: +(lb.max.z - lb.min.z).toFixed(3) };
+  }
+  const mats = body && Array.isArray(body.material) ? body.material : [];
+  const front = mats[4], side = mats[0], back = mats[5];
+  const info = group.userData.plushInfo || {};
+  return {
+    kind: 'photoPlush', name: group.name, dollType: group.userData.dollType,
+    bodyName: body ? body.name : null,
+    geoType: body && body.geometry ? body.geometry.type : null,
+    materialArrayLen: mats.length,
+    front: front ? { name: front.name, mapName: front.map && front.map.name, texSize: front.map && front.map.image ? [front.map.image.width, front.map.image.height] : null, zoom: front.map && front.map.userData && front.map.userData.zoom, offY: front.map && front.map.userData && front.map.userData.offY } : null,
+    side: side ? { name: side.name, color: '#' + side.color.getHexString(), matType: side.type, hasBump: !!side.bumpMap } : null,
+    back: back ? { name: back.name, color: '#' + back.color.getHexString() } : null,
+    bbox: { w: +size.x.toFixed(3), h: +size.y.toFixed(3), d: +size.z.toFixed(3), minY: +box.min.y.toFixed(3), maxY: +box.max.y.toFixed(3) },
+    localSize,
+    physRadius: +(CONFIG.dollRadius[group.userData.dollType] || 0).toFixed(3),
+    ring: ring ? { name: ring.name, mat: ring.material.name, metalness: ring.material.metalness, rough: ring.material.roughness, color: '#' + ring.material.color.getHexString() } : null,
+    loop: loop ? { name: loop.name, mat: loop.material.name } : null,
+    chain: !!chain,
+    edge: info.edge || null,
+    face3dVisible: null,
+    hasDecal: !!group.getObjectByName('faceDecal:' + group.userData.dollType),
+  };
+}
+
 
 /** v4.2: 몸통 천(plush·felt) 재질 자동 틴트 — 사진 가장자리 평균 색과 어우러지게 */
 const _fabricOrig = new Map();   // material.uuid -> 원래 THREE.Color
